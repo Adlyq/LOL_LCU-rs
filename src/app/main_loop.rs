@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{sleep, sleep_until, Instant};
+use tokio::time::{sleep, sleep_until, timeout, Instant};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -278,7 +278,12 @@ impl MainLoop {
             token.cancel();
         }
         self.tasks.close();
-        self.tasks.wait().await;
+        if timeout(Duration::from_secs(2), self.tasks.wait())
+            .await
+            .is_err()
+        {
+            warn!("后台任务未在 2 秒内退出，交由进程退出回收");
+        }
     }
 
     fn reset_scout_results(&mut self) {
