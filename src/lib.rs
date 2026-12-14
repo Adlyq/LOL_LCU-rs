@@ -13,6 +13,7 @@
     reason = "核心库是本仓库二进制的内部依赖，不是对外发布 API；API 形状的 lint 作为建议"
 )]
 
+pub mod analysis;
 pub mod app;
 pub mod lcu;
 pub mod logging;

@@ -138,7 +138,7 @@ pub struct GameflowPlayer {
 mod tests {
     use serde_json::json;
 
-    use super::LcuNotification;
+    use super::{LcuNotification, MatchData};
 
     #[test]
     fn parses_champ_select_notification() {
@@ -179,28 +179,56 @@ mod tests {
             "不关心的 URI 应返回 None"
         );
     }
+
+    #[test]
+    fn finds_participant_by_direct_puuid() {
+        let game: MatchData = serde_json::from_value(json!({
+            "participants": [
+                { "participantId": 1, "teamId": 100, "puuid": "p", "stats": { "kills": 1 } }
+            ]
+        }))
+        .expect("SGP 风格参与者应能解析");
+
+        assert!(
+            game.stats_for("p").is_some(),
+            "缺少身份表时应回退到参与者自带的 puuid"
+        );
+    }
 }
 
 /// 单场对局数据（详细战绩或摘要战绩）。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MatchData {
+    pub game_id: Option<i64>,
     pub game_duration: Option<f64>,
     pub participants: Vec<MatchParticipant>,
     pub participant_identities: Option<Vec<ParticipantIdentity>>,
 }
 
 impl MatchData {
-    /// 按 PUUID 找到自己的统计（需要详细战绩的 participantIdentities）。
-    pub fn stats_for(&self, puuid: &str) -> Option<&ParticipantStats> {
-        let identities = self.participant_identities.as_ref()?;
-        let participant_id = identities
-            .iter()
-            .find(|identity| identity.player.puuid.as_deref() == Some(puuid))?
-            .participant_id;
+    /// 按 PUUID 找到自己的参与者（优先身份表，其次参与者自带的 `puuid`）。
+    pub fn participant_for(&self, puuid: &str) -> Option<&MatchParticipant> {
+        if let Some(identities) = self.participant_identities.as_ref() {
+            if let Some(participant_id) = identities
+                .iter()
+                .find(|identity| identity.player.puuid.as_deref() == Some(puuid))
+                .map(|identity| identity.participant_id)
+            {
+                return self
+                    .participants
+                    .iter()
+                    .find(|participant| participant.participant_id == participant_id);
+            }
+        }
         self.participants
             .iter()
-            .find(|participant| participant.participant_id == participant_id)
+            .find(|participant| participant.puuid.as_deref() == Some(puuid))
+    }
+
+    /// 按 PUUID 找到自己的统计。
+    pub fn stats_for(&self, puuid: &str) -> Option<&ParticipantStats> {
+        self.participant_for(puuid)
             .map(|participant| &participant.stats)
     }
 
@@ -218,6 +246,8 @@ impl MatchData {
 pub struct MatchParticipant {
     pub participant_id: i64,
     pub team_id: Option<i64>,
+    pub puuid: Option<String>,
+    pub champion_id: Option<i64>,
     pub stats: ParticipantStats,
 }
 
@@ -249,4 +279,6 @@ pub struct ParticipantStats {
     pub gold_earned: f64,
     pub total_minions_killed: f64,
     pub neutral_minions_killed: f64,
+    pub total_heal: f64,
+    pub vision_score: f64,
 }

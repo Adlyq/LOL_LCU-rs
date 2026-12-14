@@ -31,6 +31,8 @@ pub struct ViewModel {
     /// 配置快照：供托盘菜单只读展示，写操作仍走命令。
     pub auto_accept_enabled: bool,
     pub auto_honor_skip: bool,
+    pub auto_play_again: bool,
+    pub auto_reconnect: bool,
     pub premade_champ_select: bool,
     pub memory_monitor: bool,
 }

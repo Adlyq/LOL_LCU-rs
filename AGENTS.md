@@ -16,7 +16,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - UI 跑在一个独立的 `std::thread`（`src/win/overlay.rs`）：HUD1、HUD2、托盘的窗口类注册、窗口创建、GDI 绘制和消息泵都在这个线程内。跨线程只能用 `OverlaySender::wake_up()`（`PostMessageW(WM_VM_UPDATED)`）唤醒重绘；`SendHwnd` 的 `unsafe impl Send/Sync` 只为这种用法存在，不要把这些 HWND 交给 tokio 任务直接操作。
 - 改行为 = 新增 `AppEvent` 变体 + `MainLoop::run` 分支 + `ViewModel` 字段。UI 代码只按快照画图，不判断业务状态，也不直接发网络请求。
 - 新增 LCU WebSocket 事件：在 `lcu::dto::LcuNotification::parse` 增加 URI 解析，并在 `MainLoop::handle_lcu_event` 增加分支；`websocket.rs` 不再维护 URI 白名单。
-- `src/lcu/api/*` 只做单次 HTTP 调用和反序列化，重试与状态判断放在 `app` 层；阶段字符串用 `lcu::api::gameflow` 里的常量，不要写字面量。选人/游戏流程/就绪检查在 `lcu::dto` 解析为类型；战绩详情已解析为 `MatchData`，只有战绩摘要列表仍保留 `Value`（主要用于取 `gameId`）。
+- `src/lcu/api/*` 只做单次 HTTP 调用和反序列化，重试与状态判断放在 `app` 层；阶段字符串用 `lcu::api::gameflow` 里的常量，不要写字面量。选人/游戏流程/就绪检查在 `lcu::dto` 解析为类型；战绩（列表与详情）在 API 层统一解析为 `MatchData`，`app` 层不再手工读取 `Value`。
 - 长循环一律带 `CancellationToken`（`app/tasks.rs`、`app/scout.rs`、`app/sniper.rs`），由 `MainLoop` 在阶段切换/退出时 cancel；不要用 `AbortHandle` 或裸 loop。
 - 错误处理：应用层 `anyhow::Result`，模块/API 层 `thiserror`（`LcuApiError`）；共享状态用 `parking_lot::Mutex`；日志用 `tracing`。
 

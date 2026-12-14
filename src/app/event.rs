@@ -57,6 +57,10 @@ pub enum TimerId {
     HideHud,
     /// 自动接受就绪检查。
     AcceptReadyCheck,
+    /// 结算阶段自动返回房间。
+    PlayAgain,
+    /// `Reconnect` 阶段自动重连。
+    Reconnect,
 }
 
 /// 一条战绩分析结果归属于哪一方。
@@ -78,6 +82,8 @@ pub enum TrayAction {
     FixWindow,
     ToggleAutoAccept,
     ToggleAutoHonor,
+    ToggleAutoPlayAgain,
+    ToggleAutoReconnect,
     TogglePremadeChamp,
     ToggleMemoryMonitor,
     Exit,

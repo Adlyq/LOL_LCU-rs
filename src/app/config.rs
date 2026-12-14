@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 /// 当前配置结构版本；字段变更时递增并在 `load` 中迁移。
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 /// 可持久化的用户配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,10 +32,18 @@ pub struct AppConfig {
     pub auto_accept_delay_secs: u64,
     /// 自动跳过点赞投票。
     pub auto_honor_skip: bool,
+    /// 结算阶段自动返回房间。
+    pub auto_play_again: bool,
+    /// `Reconnect` 阶段自动重连。
+    pub auto_reconnect: bool,
     /// 选人阶段组黑分析。
     pub premade_champ_select: bool,
     /// 游戏中组黑分析（含英雄名）。
     pub premade_ingame: bool,
+    /// 预组队推断的同队场次阈值（1–20）。
+    pub premade_threshold: usize,
+    /// 每人拉取的历史战绩场次（5–50）。
+    pub history_count: usize,
     /// 内存超限自动热重载。
     pub memory_monitor: bool,
     /// 热重载内存阈值（MB，500–4000）。
@@ -49,8 +57,12 @@ impl Default for AppConfig {
             auto_accept_enabled: true,
             auto_accept_delay_secs: 5,
             auto_honor_skip: true,
+            auto_play_again: true,
+            auto_reconnect: true,
             premade_champ_select: true,
             premade_ingame: true,
+            premade_threshold: 5,
+            history_count: 20,
             memory_monitor: true,
             memory_threshold_mb: 1500,
         }
@@ -110,6 +122,8 @@ impl AppConfig {
 
     fn normalize(&mut self) {
         self.auto_accept_delay_secs = self.auto_accept_delay_secs.min(15);
+        self.premade_threshold = self.premade_threshold.clamp(1, 20);
+        self.history_count = self.history_count.clamp(5, 50);
         self.memory_threshold_mb = self.memory_threshold_mb.clamp(500, 4000);
     }
 }
@@ -145,12 +159,16 @@ mod tests {
         let mut config = AppConfig {
             auto_accept_delay_secs: 99,
             memory_threshold_mb: 10,
+            premade_threshold: 99,
+            history_count: 1,
             ..AppConfig::default()
         };
 
         config.normalize();
 
         assert_eq!(config.auto_accept_delay_secs, 15, "接受延迟上限为 15 秒");
+        assert_eq!(config.premade_threshold, 20, "组黑阈值上限为 20 场");
+        assert_eq!(config.history_count, 5, "历史场次下限为 5 场");
         assert_eq!(config.memory_threshold_mb, 500, "内存阈值下限为 500 MB");
     }
 }

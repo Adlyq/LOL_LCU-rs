@@ -57,6 +57,8 @@ pub struct MainLoop {
     hide_generation: u64,
     accept_generation: u64,
     accept_scheduled: bool,
+    play_again_generation: u64,
+    reconnect_generation: u64,
 
     // 缓存分析结果以便重新排序渲染
     premade_message: String,
@@ -92,6 +94,8 @@ impl MainLoop {
             let mut view_model = view_model_tx.borrow().clone();
             view_model.auto_accept_enabled = config.auto_accept_enabled;
             view_model.auto_honor_skip = config.auto_honor_skip;
+            view_model.auto_play_again = config.auto_play_again;
+            view_model.auto_reconnect = config.auto_reconnect;
             view_model.premade_champ_select = config.premade_champ_select;
             view_model.memory_monitor = config.memory_monitor;
             view_model
@@ -112,6 +116,8 @@ impl MainLoop {
             hide_generation: 0,
             accept_generation: 0,
             accept_scheduled: false,
+            play_again_generation: 0,
+            reconnect_generation: 0,
             premade_message: String::new(),
             my_scores: HashMap::new(),
             their_scores: HashMap::new(),
@@ -387,7 +393,40 @@ impl MainLoop {
             self.handle_end_of_game().await;
         }
 
+        self.apply_auto_gameflow_timers(&phase);
+
         self.send_vm(view_model);
+    }
+
+    /// 按 Akari 的阶段延时表调度自动返回房间与自动重连。
+    fn apply_auto_gameflow_timers(&mut self, phase: &str) {
+        let (auto_play_again, auto_reconnect) = {
+            let config = self.config.lock();
+            (config.auto_play_again, config.auto_reconnect)
+        };
+
+        if auto_play_again {
+            match phase {
+                gameflow::WAITING_FOR_STATS => {
+                    self.schedule_play_again(Duration::from_millis(10_000));
+                }
+                gameflow::PRE_END_OF_GAME => {
+                    self.schedule_play_again(Duration::from_millis(3_250));
+                }
+                gameflow::END_OF_GAME => {
+                    self.schedule_play_again(Duration::from_millis(1_575));
+                }
+                _ => self.cancel_play_again(),
+            }
+        } else {
+            self.cancel_play_again();
+        }
+
+        if auto_reconnect && phase == gameflow::RECONNECT {
+            self.schedule_reconnect(Duration::from_millis(10_000));
+        } else {
+            self.cancel_reconnect();
+        }
     }
 
     async fn handle_ready_check(&mut self, ready_check: ReadyCheckState) {
@@ -493,6 +532,36 @@ impl MainLoop {
                 };
                 let mut view_model = self.view_model_tx.borrow().clone();
                 view_model.auto_honor_skip = auto_honor_skip;
+                self.send_vm(view_model);
+            }
+            TrayAction::ToggleAutoPlayAgain => {
+                let auto_play_again = {
+                    let mut config = self.config.lock();
+                    config.auto_play_again = !config.auto_play_again;
+                    info!("配置更新: 自动返回房间 -> {}", config.auto_play_again);
+                    config.save();
+                    config.auto_play_again
+                };
+                if !auto_play_again {
+                    self.cancel_play_again();
+                }
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.auto_play_again = auto_play_again;
+                self.send_vm(view_model);
+            }
+            TrayAction::ToggleAutoReconnect => {
+                let auto_reconnect = {
+                    let mut config = self.config.lock();
+                    config.auto_reconnect = !config.auto_reconnect;
+                    info!("配置更新: 自动重连 -> {}", config.auto_reconnect);
+                    config.save();
+                    config.auto_reconnect
+                };
+                if !auto_reconnect {
+                    self.cancel_reconnect();
+                }
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.auto_reconnect = auto_reconnect;
                 self.send_vm(view_model);
             }
             TrayAction::TogglePremadeChamp => {
@@ -613,7 +682,15 @@ impl MainLoop {
     }
 
     async fn start_ingame_scout(&mut self) {
-        if let (Some(api), true) = (&self.api, self.config.lock().premade_ingame) {
+        let (enabled, threshold, history_count) = {
+            let config = self.config.lock();
+            (
+                config.premade_ingame,
+                config.premade_threshold,
+                config.history_count,
+            )
+        };
+        if let (Some(api), true) = (&self.api, enabled) {
             if let Some(token) = self.scout_token.take() {
                 token.cancel();
             }
@@ -642,7 +719,9 @@ impl MainLoop {
 
                     if !snapshot.my_team.is_empty() {
                         let scout = ScoutService::new(scout_api, scout_event_sender);
-                        scout.execute_full_scout(snapshot, token).await;
+                        scout
+                            .execute_full_scout(snapshot, threshold, history_count, token)
+                            .await;
                     }
                 }
             });
@@ -650,7 +729,15 @@ impl MainLoop {
     }
 
     async fn start_champ_select_scout(&mut self, session: ChampSelectSession) {
-        if let (Some(api), true) = (&self.api, self.config.lock().premade_champ_select) {
+        let (enabled, threshold, history_count) = {
+            let config = self.config.lock();
+            (
+                config.premade_champ_select,
+                config.premade_threshold,
+                config.history_count,
+            )
+        };
+        if let (Some(api), true) = (&self.api, enabled) {
             if let Some(token) = self.scout_token.take() {
                 token.cancel();
             }
@@ -666,7 +753,9 @@ impl MainLoop {
 
                 if !snapshot.my_team.is_empty() {
                     let scout = ScoutService::new(scout_api, scout_event_sender);
-                    scout.execute_full_scout(snapshot, token).await;
+                    scout
+                        .execute_full_scout(snapshot, threshold, history_count, token)
+                        .await;
                 }
             });
         }
@@ -700,6 +789,24 @@ impl MainLoop {
     fn cancel_accept(&mut self) {
         self.accept_generation = self.accept_generation.wrapping_add(1);
         self.accept_scheduled = false;
+    }
+
+    fn schedule_play_again(&mut self, after: Duration) {
+        self.play_again_generation = self.play_again_generation.wrapping_add(1);
+        self.spawn_timer(TimerId::PlayAgain, after, self.play_again_generation);
+    }
+
+    fn cancel_play_again(&mut self) {
+        self.play_again_generation = self.play_again_generation.wrapping_add(1);
+    }
+
+    fn schedule_reconnect(&mut self, after: Duration) {
+        self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
+        self.spawn_timer(TimerId::Reconnect, after, self.reconnect_generation);
+    }
+
+    fn cancel_reconnect(&mut self) {
+        self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
     }
 
     fn spawn_timer(&self, id: TimerId, after: Duration, generation: u64) {
@@ -736,6 +843,24 @@ impl MainLoop {
                 self.accept_scheduled = false;
                 if let Some(api) = &self.api {
                     let _ = api.accept_ready_check().await;
+                }
+            }
+            TimerId::PlayAgain => {
+                if generation != self.play_again_generation {
+                    return;
+                }
+                if let Some(api) = &self.api {
+                    info!("结算阶段自动返回房间");
+                    let _ = api.play_again().await;
+                }
+            }
+            TimerId::Reconnect => {
+                if generation != self.reconnect_generation {
+                    return;
+                }
+                if let Some(api) = &self.api {
+                    info!("尝试自动重连");
+                    let _ = api.reconnect().await;
                 }
             }
         }

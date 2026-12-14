@@ -1,29 +1,27 @@
-//! 预组队（几黑）分析
+//! 预组队（几黑）分析与队伍摘要。
 //!
-//! 算法逻辑参考 `LeagueAkari` (ongoing-game 模块)：
-//! 1. 从当前对局（`Gameflow Session` 或 `ChampSelect Session`）中获取所有玩家的 `PUUID`。
-//! 2. 批量拉取所有玩家最近的战绩（默认 20 场），提取每一场的 `GameID` 和胜负结果（`win`）。
-//! 3. 推断预组队：若两个玩家在历史战绩中多次（阈值默认为 3）出现在同一个 `GameID` 且胜负结果一致，则认为其是预组队。
-//! 4. 使用并查集（`UnionFind`）将相互关联的玩家合并为最终的分组。
+//! 推断算法在 [`crate::analysis::premade`]，本模块负责从 LCU 会话提取队伍、
+//! 把历史战绩整理成「同队对局」，并把分析结果排版成 HUD 文本。
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 
-use tokio::task::JoinSet;
-use tracing::{debug, warn};
-
-use crate::app::matches::MatchRepository;
-use crate::lcu::api::{LcuApiError, LcuClient};
-use crate::lcu::dto::{ChampSelectPlayer, ChampSelectSession, GameflowPlayer, GameflowSession};
+use crate::analysis::player::PlayerAnalysis;
+use crate::analysis::team::{TeamAnalysis, TeamTag};
+use crate::analysis::{premade as premade_analysis, team as team_analysis};
+use crate::lcu::dto::{
+    ChampSelectPlayer, ChampSelectSession, GameflowPlayer, GameflowSession, MatchData,
+};
 
 // ── 公共类型 ──────────────────────────────────────────────────────
 
 /// 单支队伍的预组队分析结果。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TeamPremade {
     pub team_name: String,
     pub groups: Vec<PremadeGroup>,
+    pub summary: Option<TeamAnalysis>,
 }
 
 /// 一组预组队玩家。
@@ -31,6 +29,7 @@ pub struct TeamPremade {
 pub struct PremadeGroup {
     pub summoner_names: Vec<String>,
     pub times: usize,
+    pub tags: Vec<TeamTag>,
 }
 
 /// 单个玩家的唯一标识与展示名。
@@ -51,236 +50,134 @@ pub struct TeamSnapshot {
 
 // ── 分析入口 ──────────────────────────────────────────────────────
 
-/// 分析双方队伍的预组队情况。
+/// 把多个玩家的战绩整理为「同队对局」：`(gameId, 同队 PUUID)`。
 ///
-/// - `my_team` / `their_team`: `(puuid, display_name)` 列表。
-/// - `threshold`: 认定为预组队的最低同场次数（LeagueAkari 默认为 3）。
-/// - `history_count`: 每人拉取的战绩场数（LeagueAkari 默认为 20）。
-pub async fn analyze_premade(
-    api: &LcuClient,
-    my_team: Vec<(String, String)>,
-    their_team: Vec<(String, String)>,
+/// 同一局会在每个参与者的战绩里出现，按 `(gameId, 同队玩家)` 去重。
+pub fn collect_team_matches(
+    histories: &HashMap<String, Vec<MatchData>>,
+) -> Vec<(i64, Vec<String>)> {
+    let mut seen: HashSet<(i64, Vec<String>)> = HashSet::new();
+    let mut matches = Vec::new();
+
+    for games in histories.values() {
+        for game in games {
+            let Some(game_id) = game.game_id else {
+                continue;
+            };
+            let identity_puuids: HashMap<i64, String> = game
+                .participant_identities
+                .as_ref()
+                .map_or_else(HashMap::new, |identities| {
+                    identities
+                        .iter()
+                        .filter_map(|identity| {
+                            identity
+                                .player
+                                .puuid
+                                .as_ref()
+                                .map(|puuid| (identity.participant_id, puuid.clone()))
+                        })
+                        .collect()
+                });
+
+            let mut by_team: HashMap<i64, Vec<String>> = HashMap::new();
+            for participant in &game.participants {
+                let Some(team_id) = participant.team_id else {
+                    continue;
+                };
+                let puuid = participant
+                    .puuid
+                    .clone()
+                    .or_else(|| identity_puuids.get(&participant.participant_id).cloned());
+                let Some(puuid) = puuid else {
+                    continue;
+                };
+                by_team.entry(team_id).or_default().push(puuid);
+            }
+
+            for mut members in by_team.into_values() {
+                if members.len() < 2 {
+                    continue;
+                }
+                members.sort();
+                if seen.insert((game_id, members.clone())) {
+                    matches.push((game_id, members));
+                }
+            }
+        }
+    }
+
+    matches
+}
+
+/// 推断双方预组队，并汇总队伍数据。
+pub fn analyze_teams(
+    my_team: &[PlayerInfo],
+    their_team: &[PlayerInfo],
+    histories: &HashMap<String, Vec<MatchData>>,
+    analyses: &HashMap<String, PlayerAnalysis>,
     threshold: usize,
-    history_count: usize,
-    repository: Arc<MatchRepository>,
 ) -> (TeamPremade, TeamPremade) {
-    let all_players: Vec<(String, String)> =
-        my_team.iter().chain(their_team.iter()).cloned().collect();
+    let mut players: Vec<String> = my_team
+        .iter()
+        .chain(their_team.iter())
+        .map(|player| player.puuid.clone())
+        .collect();
+    players.sort();
+    players.dedup();
 
-    // 1. 批量拉取所有玩家的历史战绩（GameID -> Win）
-    let histories =
-        fetch_all_player_game_histories(api, &all_players, history_count, repository).await;
+    let matches = collect_team_matches(histories);
+    let inferred = premade_analysis::infer_premade(&matches, &players, threshold);
 
-    // 2. 分别计算我方和对方的预组队
-    let my_result = calc_inferred_premade("我方", &my_team, &histories, threshold);
-    let their_result = calc_inferred_premade("对方", &their_team, &histories, threshold);
-
-    (my_result, their_result)
-}
-
-// ── 战绩数据获取 ──────────────────────────────────────────────────
-
-/// 并发拉取玩家战绩，返回 `PUUID -> Map<GameID, Win>`。
-async fn fetch_all_player_game_histories(
-    api: &LcuClient,
-    players: &[(String, String)],
-    count: usize,
-    repository: Arc<MatchRepository>,
-) -> HashMap<String, HashMap<i64, bool>> {
-    let mut join_set = JoinSet::new();
-
-    for (puuid, _) in players {
-        let api_clone = api.clone();
-        let puuid_clone = puuid.clone();
-        let repository = repository.clone();
-        join_set.spawn(async move {
-            let history =
-                fetch_player_game_id_win_map(&api_clone, &puuid_clone, count, &repository).await;
-            (puuid_clone, history)
-        });
-    }
-
-    let mut result = HashMap::new();
-    while let Some(Ok((puuid, history_result))) = join_set.join_next().await {
-        match history_result {
-            Ok(histories) => {
-                debug!(
-                    "PUUID={} 战绩拉取完成，共 {} 场",
-                    &puuid[..8.min(puuid.len())],
-                    histories.len()
-                );
-                result.insert(puuid, histories);
+    let build = |team: &[PlayerInfo], team_name: &str| -> TeamPremade {
+        let members: HashSet<&str> = team.iter().map(|player| player.puuid.as_str()).collect();
+        let mut groups = Vec::new();
+        for group in &inferred {
+            if !group
+                .players
+                .iter()
+                .all(|puuid| members.contains(puuid.as_str()))
+            {
+                continue;
             }
-            Err(e) => {
-                warn!("PUUID={} 战绩拉取失败: {e}", &puuid[..8.min(puuid.len())]);
-                result.insert(puuid, HashMap::new());
-            }
+            let summoner_names = group
+                .players
+                .iter()
+                .map(|puuid| {
+                    team.iter()
+                        .find(|player| &player.puuid == puuid)
+                        .map_or_else(
+                            || puuid[..8.min(puuid.len())].to_owned(),
+                            |player| player.display_name.clone(),
+                        )
+                })
+                .collect();
+            let group_analyses: Vec<&PlayerAnalysis> = group
+                .players
+                .iter()
+                .filter_map(|puuid| analyses.get(puuid))
+                .collect();
+            groups.push(PremadeGroup {
+                summoner_names,
+                times: group.times,
+                tags: team_analysis::classify_group(&group_analyses),
+            });
         }
-    }
-    result
-}
+        groups.sort_by_key(|group| Reverse(group.summoner_names.len()));
 
-/// 拉取单人战绩，提取 `(GameID, Win)`。
-async fn fetch_player_game_id_win_map(
-    api: &LcuClient,
-    puuid: &str,
-    count: usize,
-    repository: &MatchRepository,
-) -> Result<HashMap<i64, bool>, LcuApiError> {
-    let raw_response = repository.history(api, puuid, count).await?;
+        let team_analyses: Vec<&PlayerAnalysis> = team
+            .iter()
+            .filter_map(|player| analyses.get(&player.puuid))
+            .collect();
 
-    // 兼容多种 LCU 响应格式
-    let games = raw_response
-        .get("games")
-        .and_then(|v| {
-            if v.is_array() {
-                Some(v)
-            } else {
-                v.get("games")
-            }
-        })
-        .and_then(|v| v.as_array());
-
-    let Some(games_arr) = games else {
-        return Ok(HashMap::new());
+        TeamPremade {
+            team_name: team_name.to_owned(),
+            groups,
+            summary: team_analysis::analyze_team(&team_analyses),
+        }
     };
 
-    let mut map = HashMap::new();
-    for g in games_arr {
-        if let Some(game_id) = g.get("gameId").and_then(|v| v.as_i64()) {
-            // 战绩摘要中，participants[0] 通常就是该 PUUID 本人的数据
-            let win = g
-                .get("participants")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|player| player.get("stats"))
-                .and_then(|s| s.get("win"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            map.insert(game_id, win);
-        }
-    }
-    Ok(map)
-}
-
-// ── 推断算法 ──────────────────────────────────────────────────────
-
-/// 基于战绩交叉推断预组队。
-fn calc_inferred_premade(
-    team_name: &str,
-    team: &[(String, String)],
-    histories: &HashMap<String, HashMap<i64, bool>>,
-    threshold: usize,
-) -> TeamPremade {
-    if team.len() < 2 {
-        return TeamPremade {
-            team_name: team_name.to_owned(),
-            groups: vec![],
-        };
-    }
-
-    // 1. 计算两两玩家之间的共同对局次数（且胜负一致）
-    let mut edges = Vec::new();
-    for i in 0..team.len() {
-        for j in (i + 1)..team.len() {
-            let (puuid_a, _) = &team[i];
-            let (puuid_b, _) = &team[j];
-
-            let count = count_common_games(histories.get(puuid_a), histories.get(puuid_b));
-
-            if count >= threshold {
-                edges.push((i, j, count));
-            }
-        }
-    }
-
-    if edges.is_empty() {
-        return TeamPremade {
-            team_name: team_name.to_owned(),
-            groups: vec![],
-        };
-    }
-
-    // 2. 使用并查集进行分组
-    let mut parents: Vec<usize> = (0..team.len()).collect();
-    fn find(parents: &mut [usize], index: usize) -> usize {
-        if parents[index] == index {
-            index
-        } else {
-            let root = find(parents, parents[index]);
-            parents[index] = root;
-            root
-        }
-    }
-    fn union(parents: &mut [usize], left: usize, right: usize) {
-        let left_root = find(parents, left);
-        let right_root = find(parents, right);
-        if left_root != right_root {
-            parents[left_root] = right_root;
-        }
-    }
-
-    for (left, right, _) in &edges {
-        union(&mut parents, *left, *right);
-    }
-
-    // 3. 聚合结果
-    let mut groups_map: HashMap<usize, (Vec<String>, usize)> = HashMap::new();
-    for (index, (_, name)) in team.iter().enumerate() {
-        let root = find(&mut parents, index);
-        let entry = groups_map.entry(root).or_insert((vec![], 0));
-        entry.0.push(name.clone());
-    }
-
-    // 计算组内最小公共次数作为该组的 "times"
-    let mut final_groups = Vec::new();
-    for (root, (mut names, _)) in groups_map {
-        if names.len() < 2 {
-            continue;
-        }
-
-        // 查找属于该组的所有边，取最小值（由于并查集保证了连通性，这里简单处理）
-        let mut min_times = 999;
-        let mut found_edge = false;
-        for (left, _, common_games) in &edges {
-            if find(&mut parents, *left) == root {
-                min_times = min_times.min(*common_games);
-                found_edge = true;
-            }
-        }
-
-        names.sort();
-        final_groups.push(PremadeGroup {
-            summoner_names: names,
-            times: if found_edge { min_times } else { threshold },
-        });
-    }
-
-    final_groups.sort_by_key(|group| Reverse(group.summoner_names.len()));
-
-    TeamPremade {
-        team_name: team_name.to_owned(),
-        groups: final_groups,
-    }
-}
-
-/// 计算两个玩家共同出现在同一场对局且胜负一致的次数。
-fn count_common_games(
-    left: Option<&HashMap<i64, bool>>,
-    right: Option<&HashMap<i64, bool>>,
-) -> usize {
-    let (Some(left_games), Some(right_games)) = (left, right) else {
-        return 0;
-    };
-    let mut count = 0;
-    for (game_id, left_win) in left_games {
-        if let Some(right_win) = right_games.get(game_id) {
-            if left_win == right_win {
-                count += 1;
-            }
-        }
-    }
-    count
+    (build(my_team, "我方"), build(their_team, "对方"))
 }
 
 // ── Session 提取工具 ──────────────────────────────────────────────
@@ -482,55 +379,70 @@ pub fn extract_teams_from_gameflow_session(
 
 // ── 格式化输出 ────────────────────────────────────────────────────
 
+fn tag_label(tags: &[TeamTag]) -> Option<&'static str> {
+    if tags.contains(&TeamTag::WinRateTeam) {
+        Some("胜率队")
+    } else if tags.contains(&TeamTag::LossRateTeam) {
+        Some("败率队")
+    } else {
+        None
+    }
+}
+
+fn format_team(team: &TeamPremade) -> Option<String> {
+    if team.groups.is_empty() {
+        return None;
+    }
+
+    let header = team.summary.as_ref().map_or_else(
+        || team.team_name.clone(),
+        |summary| {
+            format!(
+                "{}：{}胜{}负 均分{:.1}",
+                team.team_name, summary.wins, summary.losses, summary.avg_akari_score
+            )
+        },
+    );
+
+    let mut lines = vec![header];
+    for group in &team.groups {
+        let mut line = format!(
+            "  {}黑（{}局）：{}",
+            group.summoner_names.len(),
+            group.times,
+            group.summoner_names.join(" / ")
+        );
+        if let Some(label) = tag_label(&group.tags) {
+            let _ = write!(line, " [{label}]");
+        }
+        lines.push(line);
+    }
+    Some(lines.join("\n"))
+}
+
 pub fn format_premade_message(
     my_team: &TeamPremade,
     their_team: &TeamPremade,
     my_side: Option<u32>,
-    their_side: Option<u32>,
+    _their_side: Option<u32>,
 ) -> String {
-    let side_label = |s| match s {
+    let side_label = match my_side {
         Some(100) => "[蓝方]",
         Some(200) => "[红方]",
         _ => "",
     };
 
-    let fmt_t = |t: &TeamPremade, _s| {
-        if t.groups.is_empty() {
-            return None;
-        }
-        // 这里的头不再包含蓝红队字样，因为已经提到总标题了
-        let head = t.team_name.clone();
-        let group_labels: Vec<String> = t
-            .groups
-            .iter()
-            .map(|g| {
-                format!(
-                    "  {}黑（{}局）：{}",
-                    g.summoner_names.len(),
-                    g.times,
-                    g.summoner_names.join(" / ")
-                )
-            })
-            .collect();
-        Some(format!("{}：\n{}", head, group_labels.join("\n")))
-    };
-
-    // 标题始终带上我方的阵营标识
-    let title = format!("[对局组黑分析] {}", side_label(my_side));
-    let mut parts = vec![title];
-
-    if let Some(m) = fmt_t(my_team, my_side) {
-        parts.push(m);
+    let mut parts = vec![format!("[对局组黑分析] {side_label}")];
+    if let Some(block) = format_team(my_team) {
+        parts.push(block);
     }
-    if let Some(t) = fmt_t(their_team, their_side) {
-        parts.push(t);
+    if let Some(block) = format_team(their_team) {
+        parts.push(block);
     }
 
     if parts.len() == 1 {
-        // 如果双方都没组黑
         return format!("{}\n纯路人局", parts[0]);
     }
-
     parts.join("\n")
 }
 
@@ -538,7 +450,7 @@ pub fn format_premade_message(
 mod tests {
     use serde_json::json;
 
-    use super::extract_teams_from_session;
+    use super::{extract_teams_from_session, format_premade_message, TeamPremade};
     use crate::lcu::dto::ChampSelectSession;
 
     #[test]
@@ -561,5 +473,16 @@ mod tests {
         assert_eq!(snapshot.their_team[0].display_name, "Red");
         assert_eq!(snapshot.my_side, Some(100), "我方阵营应为 100");
         assert_eq!(snapshot.their_side, Some(200), "敌方阵营应为 200");
+    }
+
+    #[test]
+    fn empty_analysis_reads_as_solo_queue() {
+        let empty = TeamPremade {
+            team_name: "我方".into(),
+            ..TeamPremade::default()
+        };
+        let message = format_premade_message(&empty, &empty, Some(100), Some(200));
+        assert!(message.contains("纯路人局"));
+        assert!(message.contains("[蓝方]"));
     }
 }

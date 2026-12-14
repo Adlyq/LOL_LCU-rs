@@ -34,6 +34,8 @@ pub const ID_AUTO_ACCEPT: usize = 2001;
 pub const ID_AUTO_HONOR: usize = 2002;
 pub const ID_PREMADE_CHAMP: usize = 2003;
 pub const ID_MEMORY_MONITOR: usize = 2004;
+pub const ID_AUTO_PLAY_AGAIN: usize = 2005;
+pub const ID_AUTO_RECONNECT: usize = 2006;
 
 pub unsafe extern "system" fn tray_wnd_proc(
     hwnd: HWND,
@@ -111,6 +113,16 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
                 state.view_model.auto_honor_skip,
             );
             add_check_item(
+                ID_AUTO_PLAY_AGAIN,
+                "结算自动返回房间",
+                state.view_model.auto_play_again,
+            );
+            add_check_item(
+                ID_AUTO_RECONNECT,
+                "断线自动重连",
+                state.view_model.auto_reconnect,
+            );
+            add_check_item(
                 ID_PREMADE_CHAMP,
                 "选人阶段组队分析",
                 state.view_model.premade_champ_select,
@@ -175,6 +187,18 @@ fn handle_menu_command(state: &WindowState, id: usize) {
             events::try_send(
                 &state.event_tx,
                 AppEvent::TrayAction(TrayAction::ToggleAutoHonor),
+            );
+        }
+        ID_AUTO_PLAY_AGAIN => {
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::ToggleAutoPlayAgain),
+            );
+        }
+        ID_AUTO_RECONNECT => {
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::ToggleAutoReconnect),
             );
         }
         ID_PREMADE_CHAMP => {

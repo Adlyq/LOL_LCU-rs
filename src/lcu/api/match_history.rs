@@ -1,19 +1,20 @@
-//! 战绩查询接口（LCU 本地缓存与 SGP 回退）。
+//! 战绩查询接口（LCU 本地缓存与 SGP 远程接口）。
+//!
+//! 本模块只做单次 HTTP 调用与反序列化；重试与数据源选择在
+//! [`crate::app::matches::MatchRepository`]。
 
-use std::time::Duration;
-
-use tokio::time::sleep;
-
-use serde_json::{json, Value};
-use tracing::{debug, warn};
+use serde_json::Value;
 
 use crate::lcu::api::{LcuApiError, LcuClient};
+use crate::lcu::dto::MatchData;
 
 impl LcuClient {
     /// 获取单场游戏的详细统计数据。
-    pub async fn get_game(&self, game_id: i64) -> Result<Value, LcuApiError> {
-        self.get_json(&format!("/lol-match-history/v1/games/{game_id}"))
-            .await
+    pub async fn get_game(&self, game_id: i64) -> Result<MatchData, LcuApiError> {
+        let value = self
+            .get_json(&format!("/lol-match-history/v1/games/{game_id}"))
+            .await?;
+        serde_json::from_value(value).map_err(LcuApiError::from)
     }
 
     // ── 凭据与 Token ───────────────────────────────────────────────
@@ -40,57 +41,25 @@ impl LcuClient {
 
     // ── 战绩 (LCU + SGP) ───────────────────────────────────────────
 
-    /// 获取指定 PUUID 的最近场次战绩。
-    /// 策略：优先 LCU 本地缓存，失败或数据不全则尝试 SGP (Riot 远程接口)。
-    pub async fn get_match_history(&self, puuid: &str, count: usize) -> Result<Value, LcuApiError> {
-        // 1. 尝试 LCU API
-        let lcu_res = self.get_match_history_lcu(puuid, count).await;
-        if let Ok(ref v) = lcu_res {
-            if Self::is_match_history_valid(v) {
-                return lcu_res;
-            }
-        }
-
-        // 2. Fallback to SGP
-        debug!(
-            "LCU 战绩为空或失败，尝试通过 SGP 获取 (PUUID={})",
-            &puuid[..8.min(puuid.len())]
-        );
-        match self.get_match_history_sgp(puuid, count).await {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                warn!("SGP 战绩获取也失败: {e}");
-                lcu_res
-            }
-        }
-    }
-
-    async fn get_match_history_lcu(&self, puuid: &str, count: usize) -> Result<Value, LcuApiError> {
+    /// 从本地客户端读取指定 PUUID 的最近场次战绩。
+    pub async fn get_match_history_lcu(
+        &self,
+        puuid: &str,
+        count: usize,
+    ) -> Result<Vec<MatchData>, LcuApiError> {
         let end = count.saturating_sub(1);
         let endpoint =
             format!("/lol-match-history/v1/products/lol/{puuid}/matches?begIndex=0&endIndex={end}");
-
-        let mut retry_count = 0;
-        let max_retries = 2;
-
-        loop {
-            let res = self.get_json(&endpoint).await;
-            if let Ok(ref v) = res {
-                if Self::is_match_history_valid(v) {
-                    return res;
-                }
-            }
-
-            if retry_count >= max_retries {
-                return res;
-            }
-
-            retry_count += 1;
-            sleep(Duration::from_millis(600)).await;
-        }
+        let value = self.get_json(&endpoint).await?;
+        Ok(parse_match_list(value))
     }
 
-    async fn get_match_history_sgp(&self, puuid: &str, count: usize) -> Result<Value, LcuApiError> {
+    /// 从 SGP 远程接口读取指定 PUUID 的最近场次战绩。
+    pub async fn get_match_history_sgp(
+        &self,
+        puuid: &str,
+        count: usize,
+    ) -> Result<Vec<MatchData>, LcuApiError> {
         let access_token = self.get_access_token().await?;
         let ent_token = self.get_entitlements_token().await?;
 
@@ -110,11 +79,16 @@ impl LcuClient {
             || region.contains("sh")
             || region.contains("gz")
         {
-            format!("https://bgp.pallas.penta.qq.com/sgp/shno/v1/products/lol/player-history/v1/products/lol/{}/matches?begIndex=0&endIndex={}", 
-                puuid, count.saturating_sub(1))
+            format!(
+                "https://bgp.pallas.penta.qq.com/sgp/shno/v1/products/lol/player-history/v1/products/lol/{}/matches?begIndex=0&endIndex={}",
+                puuid,
+                count.saturating_sub(1)
+            )
         } else {
-            format!("https://sgp.pvp.net/match-history-query/v1/products/lol/player/{}/SUMMARY?count={}", 
-                puuid, count)
+            format!(
+                "https://sgp.pvp.net/match-history-query/v1/products/lol/player/{}/SUMMARY?count={}",
+                puuid, count
+            )
         };
 
         let resp = self
@@ -134,36 +108,80 @@ impl LcuClient {
             });
         }
 
-        let mut v = resp.json::<Value>().await?;
+        Ok(parse_match_list(resp.json::<Value>().await?))
+    }
+}
 
-        if v.is_array() {
-            v = json!({ "games": { "games": v } });
-        } else if let Some(games) = v.get_mut("games") {
-            if games.is_array() {
-                v = json!({ "games": { "games": games.take() } });
-            }
-        } else if v.get("games").is_none() {
-            v = json!({ "games": { "games": [v] } });
-        }
-
-        Ok(v)
+/// 把 LCU / SGP 的多种列表结构统一解析为 `MatchData` 列表。
+fn parse_match_list(value: Value) -> Vec<MatchData> {
+    if let Some(games) = match_list_array(&value) {
+        return games
+            .iter()
+            .filter_map(|game| serde_json::from_value(game.clone()).ok())
+            .collect();
     }
 
-    fn is_match_history_valid(v: &Value) -> bool {
-        let games = v
-            .get("games")
-            .and_then(|g| {
-                if g.is_array() {
-                    Some(g)
-                } else {
-                    g.get("games")
-                }
-            })
-            .and_then(|arr| arr.as_array());
+    serde_json::from_value::<MatchData>(value)
+        .ok()
+        .filter(|game| !game.participants.is_empty())
+        .into_iter()
+        .collect()
+}
 
-        match games {
-            Some(arr) => !arr.is_empty(),
-            None => false,
-        }
+fn match_list_array(value: &Value) -> Option<&Vec<Value>> {
+    if let Some(array) = value.as_array() {
+        return Some(array);
+    }
+    if let Some(array) = value.get("games").and_then(Value::as_array) {
+        return Some(array);
+    }
+    value
+        .get("games")
+        .and_then(|games| games.get("games"))
+        .and_then(Value::as_array)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::parse_match_list;
+
+    #[test]
+    fn parses_nested_lcu_shape() {
+        let value = json!({
+            "games": {
+                "games": [
+                    { "gameId": 1, "gameDuration": 900.0, "participants": [], "participantIdentities": [] }
+                ]
+            }
+        });
+        let games = parse_match_list(value);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].game_id, Some(1));
+    }
+
+    #[test]
+    fn parses_flat_sgp_shape() {
+        let value = json!({
+            "games": [
+                { "gameId": 2, "gameDuration": 1800.0, "participants": [] }
+            ]
+        });
+        let games = parse_match_list(value);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].game_id, Some(2));
+    }
+
+    #[test]
+    fn parses_root_array() {
+        let value = json!([{ "gameId": 3, "participants": [] }]);
+        let games = parse_match_list(value);
+        assert_eq!(games.len(), 1);
+    }
+
+    #[test]
+    fn ignores_empty_object() {
+        assert!(parse_match_list(json!({})).is_empty());
     }
 }

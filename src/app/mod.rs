@@ -7,7 +7,6 @@ pub mod main_loop;
 pub mod matches;
 pub mod ports;
 pub mod premade;
-pub mod prophet;
 pub mod scout;
 pub mod sniper;
 pub mod state;

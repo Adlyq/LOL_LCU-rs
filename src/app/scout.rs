@@ -1,18 +1,22 @@
-//! 战绩与组队分析服务。
+//! 战绩、组队与评分分析服务。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
+use crate::analysis::player as player_analysis;
+use crate::analysis::player::PlayerAnalysis;
 use crate::app::event::{AppEvent, ScoutTarget};
 use crate::app::matches::MatchRepository;
-use crate::app::premade::{self, PlayerInfo, TeamSnapshot};
-use crate::app::prophet;
+use crate::app::premade::{self, TeamSnapshot};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::MatchData;
+
+const DETAIL_FETCH_LIMIT: usize = 8;
 
 pub struct ScoutService {
     api: LcuClient,
@@ -24,19 +28,20 @@ impl ScoutService {
         Self { api, event_tx }
     }
 
-    /// 执行完整的对局分析 (组黑 + 战绩)。
-    pub async fn execute_full_scout(&self, snapshot: TeamSnapshot, token: CancellationToken) {
-        let api = self.api.clone();
-        let event_tx = self.event_tx.clone();
+    /// 执行完整的对局分析：拉取战绩 → 聚合评分 → 推断组黑 → 输出。
+    pub async fn execute_full_scout(
+        &self,
+        snapshot: TeamSnapshot,
+        threshold: usize,
+        history_count: usize,
+        token: CancellationToken,
+    ) {
         let TeamSnapshot {
             my_team,
             their_team,
             my_side,
             their_side,
         } = snapshot;
-        let to_pair = |player: PlayerInfo| (player.puuid, player.display_name);
-        let my_team: Vec<(String, String)> = my_team.into_iter().map(to_pair).collect();
-        let their_team: Vec<(String, String)> = their_team.into_iter().map(to_pair).collect();
 
         info!(
             "[Scout] 启动全量分析: 我方 {} 人, 对方 {} 人",
@@ -44,29 +49,34 @@ impl ScoutService {
             their_team.len()
         );
 
-        let matches = MatchRepository::shared();
+        let repository = MatchRepository::shared();
+        let players: Vec<(String, String)> = my_team
+            .iter()
+            .chain(their_team.iter())
+            .map(|player| (player.puuid.clone(), player.display_name.clone()))
+            .collect();
 
-        // 1. 组黑分析
+        let histories = self
+            .fetch_histories(&players, history_count, &repository, &token)
+            .await;
         if token.is_cancelled() {
             return;
         }
 
-        let (my_res, their_res) = premade::analyze_premade(
-            &api,
-            my_team.clone(),
-            their_team.clone(),
-            2,
-            20,
-            matches.clone(),
-        )
-        .await;
+        let analyses = self
+            .analyze_players(&players, &histories, &repository, &token)
+            .await;
+        if token.is_cancelled() {
+            return;
+        }
+
+        let (my_result, their_result) =
+            premade::analyze_teams(&my_team, &their_team, &histories, &analyses, threshold);
         let premade_message =
-            premade::format_premade_message(&my_res, &their_res, my_side, their_side);
+            premade::format_premade_message(&my_result, &their_result, my_side, their_side);
 
-        if token.is_cancelled() {
-            return;
-        }
-        let _ = event_tx
+        let _ = self
+            .event_tx
             .send(AppEvent::ScoutResult {
                 puuid: "TEAM_PREMADE".to_string(),
                 content: premade_message,
@@ -75,37 +85,22 @@ impl ScoutService {
             })
             .await;
 
-        // 2. Prophet 评分分析
-        let mut join_set = JoinSet::new();
-
-        let teams = [
-            (my_team, ScoutTarget::MyTeam),
-            (their_team, ScoutTarget::EnemyTeam),
-        ];
-        for (team, target) in teams {
-            for (puuid, name) in team {
-                let api_clone = api.clone();
-                let token_clone = token.clone();
-                let player_repository = matches.clone();
-                join_set.spawn(async move {
-                    if token_clone.is_cancelled() {
-                        return None;
-                    }
-                    let (content, grade) =
-                        Self::scout_player(&api_clone, &puuid, &name, player_repository).await;
-                    Some((puuid, content, grade, target))
-                });
-            }
-        }
-
-        while let Some(Ok(res)) = join_set.join_next().await {
-            if token.is_cancelled() {
-                break;
-            }
-            if let Some((puuid, content, grade, target)) = res {
-                let _ = event_tx
+        for (target, team) in [
+            (ScoutTarget::MyTeam, &my_team),
+            (ScoutTarget::EnemyTeam, &their_team),
+        ] {
+            for player in team {
+                if token.is_cancelled() {
+                    return;
+                }
+                let (content, grade) = match analyses.get(&player.puuid) {
+                    Some(analysis) => score_line(&player.display_name, analysis),
+                    None => (format!("-- {} 评分:无有效战绩", player.display_name), None),
+                };
+                let _ = self
+                    .event_tx
                     .send(AppEvent::ScoutResult {
-                        puuid,
+                        puuid: player.puuid.clone(),
                         content,
                         grade,
                         target,
@@ -113,7 +108,8 @@ impl ScoutService {
                     .await;
             }
         }
-        let stats = matches.stats();
+
+        let stats = repository.stats();
         info!(
             "[Scout] 分析任务结束：战绩命中 {}/{}，对局详情命中 {}/{}",
             stats.history_hits,
@@ -123,83 +119,118 @@ impl ScoutService {
         );
     }
 
-    async fn scout_player(
-        api: &LcuClient,
-        puuid: &str,
-        name: &str,
-        repository: Arc<MatchRepository>,
-    ) -> (String, Option<String>) {
-        // 1. 获取战绩摘要（缓存 20 场，评分只用最近 8 场）
-        let history = match repository.history(api, puuid, 20).await {
-            Ok(v) => v,
-            Err(_) => return (format!("-- {} 评分:获取战绩失败", name), None),
-        };
-
-        let games = history
-            .get("games")
-            .and_then(|v| {
-                if v.is_array() {
-                    Some(v)
-                } else {
-                    v.get("games")
-                }
-            })
-            .and_then(|v| v.as_array());
-
-        let Some(matches) = games else {
-            return (format!("-- {} 评分:无战绩数据", name), None);
-        };
-        let recent_values = &matches[..matches.len().min(8)];
-
-        // 2. 并发获取每场比赛的详细数据 (用于计算伤害占比等)
-        let mut detailed_values = Vec::new();
+    async fn fetch_histories(
+        &self,
+        players: &[(String, String)],
+        count: usize,
+        repository: &Arc<MatchRepository>,
+        token: &CancellationToken,
+    ) -> HashMap<String, Vec<MatchData>> {
         let mut join_set = JoinSet::new();
+        for (puuid, _) in players {
+            if token.is_cancelled() {
+                break;
+            }
+            let api = self.api.clone();
+            let repository = repository.clone();
+            let puuid = puuid.clone();
+            join_set.spawn(async move {
+                let history = repository.history(&api, &puuid, count).await;
+                (puuid, history)
+            });
+        }
 
-        for m in recent_values {
-            if let Some(game_id) = m.get("gameId").and_then(|v| v.as_i64()) {
-                let api_clone = api.clone();
-                let repository = repository.clone();
-                join_set.spawn(async move { repository.game(&api_clone, game_id).await });
+        let mut histories = HashMap::new();
+        while let Some(Ok((puuid, history))) = join_set.join_next().await {
+            match history {
+                Ok(games) => {
+                    histories.insert(puuid, games);
+                }
+                Err(error) => {
+                    warn!(
+                        "PUUID={} 战绩拉取失败: {error}",
+                        &puuid[..8.min(puuid.len())]
+                    );
+                }
             }
         }
-
-        while let Some(Ok(res)) = join_set.join_next().await {
-            if let Ok(game_val) = res {
-                detailed_values.push(game_val);
-            }
-        }
-
-        let detailed_matches: Vec<MatchData> = detailed_values
-            .into_iter()
-            .filter_map(|value| serde_json::from_value(value).ok())
-            .collect();
-        let recent_matches: Vec<MatchData> = recent_values
-            .iter()
-            .filter_map(|value| serde_json::from_value(value.clone()).ok())
-            .collect();
-
-        // 3. 使用详细数据进行评分计算 (AkariScore)
-        let analysis_data = if !detailed_matches.is_empty() {
-            detailed_matches.as_slice()
-        } else {
-            recent_matches.as_slice()
-        };
-
-        if let Some(rating) = prophet::calculate_player_rating(puuid, analysis_data) {
-            let grade = prophet::get_grade_name(rating.score);
-            return (
-                format!(
-                    "{} {} 评分:{:.1} KDA:{:.1} 胜率:{:.0}%",
-                    grade,
-                    name,
-                    rating.score,
-                    rating.avg_kda,
-                    rating.win_rate * 100.0
-                ),
-                Some(grade.to_owned()),
-            );
-        }
-
-        (format!("-- {} 评分:计算失败", name), None)
+        histories
     }
+
+    async fn analyze_players(
+        &self,
+        players: &[(String, String)],
+        histories: &HashMap<String, Vec<MatchData>>,
+        repository: &Arc<MatchRepository>,
+        token: &CancellationToken,
+    ) -> HashMap<String, PlayerAnalysis> {
+        let mut join_set = JoinSet::new();
+        for (puuid, _) in players {
+            if token.is_cancelled() {
+                break;
+            }
+            let Some(games) = histories.get(puuid).cloned() else {
+                continue;
+            };
+            let api = self.api.clone();
+            let repository = repository.clone();
+            let puuid = puuid.clone();
+            join_set.spawn(async move {
+                let hydrated = hydrate_history(&api, &puuid, games, &repository).await;
+                let analysis = player_analysis::analyze_player(&puuid, &hydrated);
+                (puuid, analysis)
+            });
+        }
+
+        let mut analyses = HashMap::new();
+        while let Some(Ok((puuid, analysis))) = join_set.join_next().await {
+            if let Some(analysis) = analysis {
+                analyses.insert(puuid, analysis);
+            }
+        }
+        analyses
+    }
+}
+
+/// 摘要战绩缺少参与者统计时，按需拉取单局详情补全。
+async fn hydrate_history(
+    api: &LcuClient,
+    puuid: &str,
+    games: Vec<MatchData>,
+    repository: &MatchRepository,
+) -> Vec<MatchData> {
+    let mut budget = DETAIL_FETCH_LIMIT;
+    let mut hydrated = Vec::with_capacity(games.len());
+
+    for game in games {
+        if game.stats_for(puuid).is_some() || budget == 0 {
+            hydrated.push(game);
+            continue;
+        }
+        let Some(game_id) = game.game_id else {
+            hydrated.push(game);
+            continue;
+        };
+        match repository.game(api, game_id).await {
+            Ok(detail) => {
+                hydrated.push(detail);
+                budget -= 1;
+            }
+            Err(_) => hydrated.push(game),
+        }
+    }
+
+    hydrated
+}
+
+fn score_line(name: &str, analysis: &PlayerAnalysis) -> (String, Option<String>) {
+    let grade = player_analysis::grade_name(analysis.akari.total);
+    let content = format!(
+        "{grade} {name} 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
+        analysis.akari.total,
+        analysis.avg_kda,
+        analysis.win_rate * 100.0,
+        analysis.avg_damage_gold_efficiency * 100.0
+    );
+    (content, Some(grade.to_owned()))
 }

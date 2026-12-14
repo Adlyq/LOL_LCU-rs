@@ -3,19 +3,24 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::Mutex;
-use serde_json::Value;
 use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::sleep;
+use tracing::{debug, warn};
 
 use crate::lcu::api::{LcuApiError, LcuClient};
+use crate::lcu::dto::MatchData;
 
 const MAX_IN_FLIGHT_REQUESTS: usize = 6;
+const LCU_RETRY_LIMIT: usize = 2;
+const LCU_RETRY_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Debug)]
 struct HistoryEntry {
     fetched_count: usize,
-    value: Value,
+    games: Vec<MatchData>,
 }
 
 /// 缓存命中统计。
@@ -30,7 +35,7 @@ pub struct MatchCacheStats {
 /// 单个 Scout 会话内的战绩与对局详情缓存，并限制并发请求数。
 #[derive(Debug)]
 pub struct MatchRepository {
-    games: Mutex<HashMap<i64, Value>>,
+    games: Mutex<HashMap<i64, MatchData>>,
     histories: Mutex<HashMap<String, HistoryEntry>>,
     request_slots: Semaphore,
     history_hits: AtomicU64,
@@ -58,7 +63,7 @@ impl MatchRepository {
     }
 
     /// 读取对局详情；未命中时请求 LCU 并写入缓存。
-    pub async fn game(&self, api: &LcuClient, game_id: i64) -> Result<Value, LcuApiError> {
+    pub async fn game(&self, api: &LcuClient, game_id: i64) -> Result<MatchData, LcuApiError> {
         if let Some(cached) = self.games.lock().get(&game_id).cloned() {
             self.game_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(cached);
@@ -76,24 +81,61 @@ impl MatchRepository {
         api: &LcuClient,
         puuid: &str,
         count: usize,
-    ) -> Result<Value, LcuApiError> {
+    ) -> Result<Vec<MatchData>, LcuApiError> {
         if let Some(entry) = self.histories.lock().get(puuid) {
             if entry.fetched_count >= count {
                 self.history_hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(entry.value.clone());
+                return Ok(entry.games.clone());
             }
         }
         self.history_misses.fetch_add(1, Ordering::Relaxed);
         let _permit = self.acquire_slot().await?;
-        let history = api.get_match_history(puuid, count).await?;
+        let games = self.fetch_history(api, puuid, count).await?;
         self.histories.lock().insert(
             puuid.to_owned(),
             HistoryEntry {
                 fetched_count: count,
-                value: history.clone(),
+                games: games.clone(),
             },
         );
-        Ok(history)
+        Ok(games)
+    }
+
+    /// 先重试 LCU，仍为空或失败时回退 SGP。
+    async fn fetch_history(
+        &self,
+        api: &LcuClient,
+        puuid: &str,
+        count: usize,
+    ) -> Result<Vec<MatchData>, LcuApiError> {
+        let mut lcu_result: Result<Vec<MatchData>, LcuApiError> = Ok(Vec::new());
+
+        for attempt in 0..=LCU_RETRY_LIMIT {
+            match api.get_match_history_lcu(puuid, count).await {
+                Ok(games) => {
+                    if !games.is_empty() {
+                        return Ok(games);
+                    }
+                    lcu_result = Ok(games);
+                }
+                Err(error) => lcu_result = Err(error),
+            }
+            if attempt < LCU_RETRY_LIMIT {
+                sleep(LCU_RETRY_DELAY).await;
+            }
+        }
+
+        debug!(
+            "LCU 战绩为空或失败，尝试通过 SGP 获取 (PUUID={})",
+            &puuid[..8.min(puuid.len())]
+        );
+        match api.get_match_history_sgp(puuid, count).await {
+            Ok(games) => Ok(games),
+            Err(error) => {
+                warn!("SGP 战绩获取也失败: {error}");
+                lcu_result
+            }
+        }
     }
 
     /// 当前缓存命中统计。

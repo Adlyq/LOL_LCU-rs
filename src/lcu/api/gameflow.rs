@@ -42,4 +42,10 @@ impl LcuClient {
             .await?;
         Ok(())
     }
+
+    /// 重新连接正在进行的对局。
+    pub async fn reconnect(&self) -> Result<(), LcuApiError> {
+        self.post_json("/lol-gameflow/v1/reconnect", None).await?;
+        Ok(())
+    }
 }
