@@ -1,7 +1,7 @@
 //! 英雄先知 (Prophet) 评分系统
 //! 移植自：https://github.com/real-web-world/hh-lol-prophet
 
-use serde_json::Value;
+use crate::lcu::dto::MatchData;
 
 // ── 常量配置 ─────────────────────────────────────────────────────
 
@@ -55,8 +55,8 @@ pub struct AkariScore {
 
 /// 计算基于 `LeagueAkari` 详细对局数据的评分。
 ///
-/// 要求 `matches` 是详细的对局对象（包含所有参与者的 `stats`）。
-pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<AkariScore> {
+/// 要求 `matches` 是对局详情（含 `participantIdentities` 与 `participants.stats`）。
+pub fn calculate_akari_score(self_puuid: &str, matches: &[MatchData]) -> Option<AkariScore> {
     if matches.is_empty() {
         return None;
     }
@@ -71,105 +71,45 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
     let mut valid_count = 0;
 
     for game in matches {
-        let participants = game.get("participants").and_then(|v| v.as_array())?;
-        let identities = game
-            .get("participantIdentities")
-            .and_then(|v| v.as_array())?;
-        let duration = game
-            .get("gameDuration")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.0);
-
-        // 1. 找到自己
-        let pid = identities
+        let participants = &game.participants;
+        let identities = game.participant_identities.as_ref()?;
+        let participant_id = identities
             .iter()
-            .find(|id| {
-                id.get("player")
-                    .and_then(|p| p.get("puuid"))
-                    .and_then(|p| p.as_str())
-                    == Some(self_puuid)
-            })?
-            .get("participantId")?
-            .as_i64()?;
-
+            .find(|identity| identity.player.puuid.as_deref() == Some(self_puuid))?
+            .participant_id;
         let me = participants
             .iter()
-            .find(|p| p.get("participantId").and_then(|v| v.as_i64()) == Some(pid))?;
-        let my_stats = me.get("stats")?;
-        let my_team_id = me.get("teamId")?;
+            .find(|participant| participant.participant_id == participant_id)?;
+        let my_team_id = me.team_id?;
+        let my_stats = &me.stats;
+        let duration = game.game_duration.unwrap_or(1.0);
 
-        // 2. 统计我方数据
         let mut max_dmg: f64 = 0.0;
         let mut max_dmg_taken: f64 = 0.0;
         let mut max_gold: f64 = 0.0;
         let mut team_kills: f64 = 0.0;
 
-        for p in participants {
-            if p.get("teamId") != Some(my_team_id) {
+        for participant in participants {
+            if participant.team_id != Some(my_team_id) {
                 continue;
             }
-            let s = p.get("stats")?;
-            max_dmg = max_dmg.max(
-                s.get("totalDamageDealtToChampions")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0),
-            );
-            max_dmg_taken = max_dmg_taken.max(
-                s.get("totalDamageTaken")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0),
-            );
-            max_gold = max_gold.max(s.get("goldEarned").and_then(|v| v.as_f64()).unwrap_or(0.0));
-            team_kills += s.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let stats = &participant.stats;
+            max_dmg = max_dmg.max(stats.total_damage_dealt_to_champions);
+            max_dmg_taken = max_dmg_taken.max(stats.total_damage_taken);
+            max_gold = max_gold.max(stats.gold_earned);
+            team_kills += stats.kills;
         }
 
-        // 3. 计算单场数据
-        let kills = my_stats
-            .get("kills")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let deaths = my_stats
-            .get("deaths")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let assists = my_stats
-            .get("assists")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let win = my_stats
-            .get("win")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let dmg = my_stats
-            .get("totalDamageDealtToChampions")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let dmg_taken = my_stats
-            .get("totalDamageTaken")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let gold = my_stats
-            .get("goldEarned")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let cs = my_stats
-            .get("totalMinionsKilled")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0)
-            + my_stats
-                .get("neutralMinionsKilled")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-
-        total_kda += (kills + assists) / deaths.max(1.0);
-        if win {
+        let cs = my_stats.total_minions_killed + my_stats.neutral_minions_killed;
+        total_kda += (my_stats.kills + my_stats.assists) / my_stats.deaths.max(1.0);
+        if my_stats.win {
             wins += 1.0;
         }
-        total_dmg_share_to_top += dmg / max_dmg.max(1.0);
-        total_dmg_taken_share_to_top += dmg_taken / max_dmg_taken.max(1.0);
-        total_gold_share_to_top += gold / max_gold.max(1.0);
+        total_dmg_share_to_top += my_stats.total_damage_dealt_to_champions / max_dmg.max(1.0);
+        total_dmg_taken_share_to_top += my_stats.total_damage_taken / max_dmg_taken.max(1.0);
+        total_gold_share_to_top += my_stats.gold_earned / max_gold.max(1.0);
         total_cs_per_min += cs / (duration / 60.0).max(1.0);
-        total_participation_rate += (kills + assists) / team_kills.max(1.0);
+        total_participation_rate += (my_stats.kills + my_stats.assists) / team_kills.max(1.0);
 
         valid_count += 1;
     }
@@ -216,107 +156,85 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
     })
 }
 
-/// 兼容接口：计算评分。如果输入是详细数据，则使用 `AkariScore`。
-pub fn calculate_player_rating(puuid: &str, matches: &[Value]) -> Option<PlayerPerformance> {
+/// 兼容接口：计算评分。详细数据使用 `AkariScore`，摘要数据退化为 KDA + 胜率。
+pub fn calculate_player_rating(puuid: &str, matches: &[MatchData]) -> Option<PlayerPerformance> {
     if matches.is_empty() {
         return None;
     }
 
-    // 检查是否包含详细数据 (是否有 participantIdentities 且 participantId 能对应到 puuid)
-    let is_detailed = matches[0].get("participantIdentities").is_some();
+    let is_detailed = matches
+        .iter()
+        .all(|game| game.participant_identities.is_some());
 
     if is_detailed {
         if let Some(akari) = calculate_akari_score(puuid, matches) {
             let mut total_kda = 0.0;
             let mut wins = 0.0;
-            for m in matches {
-                let idents = m.get("participantIdentities")?.as_array()?;
-                let pid = idents
-                    .iter()
-                    .find(|id| {
-                        id.get("player")
-                            .and_then(|p| p.get("puuid"))
-                            .and_then(|p| p.as_str())
-                            == Some(puuid)
-                    })?
-                    .get("participantId")?
-                    .as_i64()?;
-                let p = m
-                    .get("participants")?
-                    .as_array()?
-                    .iter()
-                    .find(|p| p.get("participantId").and_then(|v| v.as_i64()) == Some(pid))?;
-                let s = p.get("stats")?;
-                total_kda += (s.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0)
-                    + s.get("assists").and_then(|v| v.as_f64()).unwrap_or(0.0))
-                    / s.get("deaths")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.0)
-                        .max(1.0);
-                if s.get("win").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let mut count = 0usize;
+            for game in matches {
+                let Some(stats) = game.stats_for(puuid) else {
+                    continue;
+                };
+                total_kda += (stats.kills + stats.assists) / stats.deaths.max(1.0);
+                if stats.win {
                     wins += 1.0;
                 }
+                count += 1;
             }
-
+            if count == 0 {
+                return None;
+            }
             return Some(PlayerPerformance {
                 puuid: puuid.to_owned(),
                 name: String::new(),
                 score: akari.total,
-                avg_kda: total_kda / matches.len() as f64,
-                win_rate: wins / matches.len() as f64,
-                count: matches.len(),
+                avg_kda: total_kda / count as f64,
+                win_rate: wins / count as f64,
+                count,
             });
         }
     }
 
-    // 基础评分兜底 (旧逻辑)
     let mut total_kda = 0.0;
     let mut wins = 0.0;
-    let mut valid_count = 0;
-
-    for m in matches {
-        let participants = m.get("participants").and_then(|v| v.as_array())?;
-        let me = participants.first()?; // 摘要战绩中，自己通常是第一个
-        let stats = me.get("stats")?;
-
-        let win = stats.get("win").and_then(|v| v.as_bool()).unwrap_or(false);
-        let kills = stats.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let deaths = stats.get("deaths").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let assists = stats.get("assists").and_then(|v| v.as_f64()).unwrap_or(0.0);
-
-        total_kda += (kills + assists) / deaths.max(1.0);
-        if win {
+    let mut count = 0usize;
+    for game in matches {
+        let Some(stats) = game.first_stats() else {
+            continue;
+        };
+        total_kda += (stats.kills + stats.assists) / stats.deaths.max(1.0);
+        if stats.win {
             wins += 1.0;
         }
-        valid_count += 1;
+        count += 1;
     }
-
-    if valid_count == 0 {
+    if count == 0 {
         return None;
     }
 
-    let avg_kda = total_kda / valid_count as f64;
-    let win_rate = wins / valid_count as f64;
-
-    // 降级分计算：仅 KDA + 胜率。KDA 分值大约占总分的 40%
+    let avg_kda = total_kda / count as f64;
+    let win_rate = wins / count as f64;
     let kda_score = avg_kda.sqrt() * 1.44;
     let win_rate_score = (win_rate - 0.5) * 4.0;
-    // 为缺失字段补齐一个合理的平均值分 (假设中等马)
-    let final_score = kda_score + win_rate_score + 15.0;
+    // 为缺失字段补齐一个合理的平均值分（假设中等马）
+    let score = kda_score + win_rate_score + 15.0;
 
     Some(PlayerPerformance {
         puuid: puuid.to_owned(),
         name: String::new(),
-        score: final_score,
+        score,
         avg_kda,
         win_rate,
-        count: valid_count,
+        count,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::get_grade_name;
+    use serde_json::json;
+
+    use super::{calculate_player_rating, get_grade_name};
+    use crate::lcu::dto::MatchData;
 
     #[test]
     fn grade_thresholds_match_the_documented_bands() {
@@ -327,5 +245,52 @@ mod tests {
         assert_eq!(get_grade_name(19.0), "下等马", "19 分应为下等马");
         assert_eq!(get_grade_name(15.0), "纯牛马", "15 分应为纯牛马");
         assert_eq!(get_grade_name(14.9), "没有马", "低于 15 分应为没有马");
+    }
+
+    #[test]
+    fn rates_a_detailed_match() {
+        let payload = json!({
+            "gameDuration": 1800.0,
+            "participants": [
+                {
+                    "participantId": 1,
+                    "teamId": 100,
+                    "stats": {
+                        "kills": 5,
+                        "deaths": 2,
+                        "assists": 7,
+                        "win": true,
+                        "totalDamageDealtToChampions": 20000.0,
+                        "totalDamageTaken": 15000.0,
+                        "goldEarned": 12000.0,
+                        "totalMinionsKilled": 180.0,
+                        "neutralMinionsKilled": 10.0
+                    }
+                },
+                {
+                    "participantId": 2,
+                    "teamId": 100,
+                    "stats": { "kills": 1, "deaths": 3, "assists": 4 }
+                },
+                {
+                    "participantId": 3,
+                    "teamId": 200,
+                    "stats": { "kills": 2, "deaths": 4, "assists": 2 }
+                }
+            ],
+            "participantIdentities": [
+                { "participantId": 1, "player": { "puuid": "me" } },
+                { "participantId": 2, "player": { "puuid": "ally" } },
+                { "participantId": 3, "player": { "puuid": "enemy" } }
+            ]
+        });
+        let game: MatchData =
+            serde_json::from_value(payload).expect("详细战绩应能解析为 MatchData");
+
+        let rating = calculate_player_rating("me", &[game]).expect("应能计算评分");
+
+        assert!(rating.score > 0.0, "详细评分应为正数");
+        assert_eq!(rating.count, 1, "应统计一场对局");
+        assert_eq!(rating.win_rate, 1.0, "该场为胜利");
     }
 }

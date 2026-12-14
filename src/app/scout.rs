@@ -12,6 +12,7 @@ use crate::app::matches::MatchRepository;
 use crate::app::premade::{self, PlayerInfo, TeamSnapshot};
 use crate::app::prophet;
 use crate::lcu::api::LcuClient;
+use crate::lcu::dto::MatchData;
 
 pub struct ScoutService {
     api: LcuClient,
@@ -148,13 +149,13 @@ impl ScoutService {
         let Some(matches) = games else {
             return (format!("-- {} 评分:无战绩数据", name), None);
         };
-        let recent_matches = &matches[..matches.len().min(8)];
+        let recent_values = &matches[..matches.len().min(8)];
 
         // 2. 并发获取每场比赛的详细数据 (用于计算伤害占比等)
-        let mut detailed_matches = Vec::new();
+        let mut detailed_values = Vec::new();
         let mut join_set = JoinSet::new();
 
-        for m in recent_matches {
+        for m in recent_values {
             if let Some(game_id) = m.get("gameId").and_then(|v| v.as_i64()) {
                 let api_clone = api.clone();
                 let repository = repository.clone();
@@ -164,15 +165,24 @@ impl ScoutService {
 
         while let Some(Ok(res)) = join_set.join_next().await {
             if let Ok(game_val) = res {
-                detailed_matches.push(game_val);
+                detailed_values.push(game_val);
             }
         }
 
+        let detailed_matches: Vec<MatchData> = detailed_values
+            .into_iter()
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect();
+        let recent_matches: Vec<MatchData> = recent_values
+            .iter()
+            .filter_map(|value| serde_json::from_value(value.clone()).ok())
+            .collect();
+
         // 3. 使用详细数据进行评分计算 (AkariScore)
         let analysis_data = if !detailed_matches.is_empty() {
-            &detailed_matches
+            detailed_matches.as_slice()
         } else {
-            recent_matches
+            recent_matches.as_slice()
         };
 
         if let Some(rating) = prophet::calculate_player_rating(puuid, analysis_data) {

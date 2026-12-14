@@ -180,3 +180,73 @@ mod tests {
         );
     }
 }
+
+/// 单场对局数据（详细战绩或摘要战绩）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MatchData {
+    pub game_duration: Option<f64>,
+    pub participants: Vec<MatchParticipant>,
+    pub participant_identities: Option<Vec<ParticipantIdentity>>,
+}
+
+impl MatchData {
+    /// 按 PUUID 找到自己的统计（需要详细战绩的 participantIdentities）。
+    pub fn stats_for(&self, puuid: &str) -> Option<&ParticipantStats> {
+        let identities = self.participant_identities.as_ref()?;
+        let participant_id = identities
+            .iter()
+            .find(|identity| identity.player.puuid.as_deref() == Some(puuid))?
+            .participant_id;
+        self.participants
+            .iter()
+            .find(|participant| participant.participant_id == participant_id)
+            .map(|participant| &participant.stats)
+    }
+
+    /// 摘要战绩中的自己（通常为第一个参与者）。
+    pub fn first_stats(&self) -> Option<&ParticipantStats> {
+        self.participants
+            .first()
+            .map(|participant| &participant.stats)
+    }
+}
+
+/// 对局参与者。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MatchParticipant {
+    pub participant_id: i64,
+    pub team_id: Option<i64>,
+    pub stats: ParticipantStats,
+}
+
+/// 参与者身份。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ParticipantIdentity {
+    pub participant_id: i64,
+    pub player: PlayerIdentity,
+}
+
+/// 身份中的玩家信息。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlayerIdentity {
+    pub puuid: Option<String>,
+}
+
+/// 对局统计。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ParticipantStats {
+    pub kills: f64,
+    pub deaths: f64,
+    pub assists: f64,
+    pub win: bool,
+    pub total_damage_dealt_to_champions: f64,
+    pub total_damage_taken: f64,
+    pub gold_earned: f64,
+    pub total_minions_killed: f64,
+    pub neutral_minions_killed: f64,
+}
