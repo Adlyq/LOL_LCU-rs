@@ -22,8 +22,7 @@ reqwest = { version = "0.12", default-features = false, features = [
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 tungstenite = { version = "0.24", default-features = false, features = ["native-tls"] }
 
-# TLS – 仅用 tokio-rustls 实现 AcceptAnyServerCert（WS 握手）
-# 改用 native-tls connector 代替 rustls（去掉 aws-lc-rs 依赖）
+# TLS：LCU 使用自签名证书，统一走 native-tls（Windows SChannel）
 native-tls = { version = "0.2", features = ["alpn"] }
 tokio-native-tls = "0.3"
 

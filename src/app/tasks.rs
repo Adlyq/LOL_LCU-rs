@@ -1,9 +1,9 @@
 //! 后台任务集
 //!
 //! 包括：
-//! - LCU 内存监控与自动重载
-//! - 客户端窗口比例自动修复 (独立运行)
-//! - Overlay 坐标同步监控
+//! - LCU 内存监控与自动重载。
+//! - 客户端窗口比例自动修复 (独立运行)。
+//! - Overlay 坐标同步监控。
 
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;

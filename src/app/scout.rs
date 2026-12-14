@@ -20,7 +20,7 @@ impl ScoutService {
         Self { api, event_tx }
     }
 
-    /// 执行完整的对局分析 (组黑 + 战绩)
+    /// 执行完整的对局分析 (组黑 + 战绩)。
     pub async fn execute_full_scout(&self, snapshot: TeamSnapshot, token: CancellationToken) {
         let api = self.api.clone();
         let event_tx = self.event_tx.clone();

@@ -401,7 +401,7 @@ pub fn click_postgame_continue(hwnd: Option<HWND>) -> bool {
 // 任何“优化”都可能导致在特定缩放或 DPI 下出现误触发循环。
 
 /// 判断窗口比例是否需要修复（偏离 16:9 比例）。
-/// 完全复刻自 fix-lcu-window: `(Rect.Bottom - Rect.Top) / (double)(Rect.Right - Rect.Left) != 0.5625`
+/// 完全复刻自 fix-lcu-window: `(Rect.Bottom - Rect.Top) / (double)(Rect.Right - Rect.Left) != 0.5625`。
 pub fn need_resize(rect: &RECT) -> bool {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;

@@ -8,7 +8,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 
 /// 初始化 tracing 日志。
 ///
-/// - 仅控制台输出：根据 `RUST_LOG` 环境变量（默认 `info`）
+/// - 仅控制台输出：根据 `RUST_LOG` 环境变量（默认 `info`）。
 pub fn init_logging(_log_dir: Option<PathBuf>) {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;

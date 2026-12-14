@@ -46,7 +46,7 @@ pub struct OverlaySender {
 }
 
 impl OverlaySender {
-    /// 主动唤醒 UI 线程执行更新检查与重绘
+    /// 主动唤醒 UI 线程执行更新检查与重绘。
     pub fn wake_up(&self) {
         // SAFETY: 句柄属于本进程的 UI 线程窗口，PostMessageW 只投递消息，不解引用指针。
         unsafe {

@@ -39,7 +39,7 @@ pub struct PlayerPerformance {
     pub count: usize,
 }
 
-/// `AkariScore` 分项数据
+/// `AkariScore` 分项数据。
 #[derive(Debug, Default, Clone)]
 #[expect(dead_code, reason = "评分结构保留全部分项，便于调参与排查")]
 pub struct AkariScore {

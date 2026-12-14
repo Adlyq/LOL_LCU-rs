@@ -1,4 +1,4 @@
-//! LOL LCU 自动化工具 - Rust 实现
+//! LOL LCU 自动化工具 - Rust 实现。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![expect(

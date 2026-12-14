@@ -19,21 +19,21 @@ use tracing::info;
     reason = "用户配置是独立开关的集合，改成 enum 只会增加无意义的映射"
 )]
 pub struct AppConfig {
-    /// 自动接受对局（ReadyCheck）
+    /// 自动接受对局（ReadyCheck）。
     pub auto_accept_enabled: bool,
-    /// 自动接受延迟（秒，0–15）
+    /// 自动接受延迟（秒，0–15）。
     pub auto_accept_delay_secs: u64,
-    /// 自动跳过点赞投票
+    /// 自动跳过点赞投票。
     pub auto_honor_skip: bool,
-    /// 选人阶段组黑分析
+    /// 选人阶段组黑分析。
     pub premade_champ_select: bool,
-    /// 游戏中组黑分析（含英雄名）
+    /// 游戏中组黑分析（含英雄名）。
     pub premade_ingame: bool,
-    /// 内存超限自动热重载
+    /// 内存超限自动热重载。
     pub memory_monitor: bool,
-    /// 热重载内存阈值（MB，500–4000）
+    /// 热重载内存阈值（MB，500–4000）。
     pub memory_threshold_mb: u64,
-    /// 窗口透明度（30–100%）
+    /// 窗口透明度（30–100%）。
     pub opacity: u8,
 }
 

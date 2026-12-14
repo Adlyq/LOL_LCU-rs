@@ -1,4 +1,4 @@
-//! HUD2: 大乱斗板凳席交互层
+//! HUD2: 大乱斗板凳席交互层。
 
 use std::ffi::c_void;
 use std::{mem, ptr, slice};

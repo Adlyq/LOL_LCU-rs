@@ -15,7 +15,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-/// 尝试匹配的 LCU 进程名（全部小写比较）
+/// 尝试匹配的 LCU 进程名（全部小写比较）。
 const LCU_PROCESS_NAMES: &[&str] = &["leagueclient.exe", "leagueclientux.exe"];
 
 /// 连接凭据（端口号 + 认证信息）。
@@ -23,14 +23,14 @@ const LCU_PROCESS_NAMES: &[&str] = &["leagueclient.exe", "leagueclientux.exe"];
 pub struct LcuCredentials {
     pub port: u16,
     pub auth_token: String,
-    /// 预计算的 Basic Auth header 值 (`Basic <base64>`)
+    /// 预计算的 Basic Auth header 值 (`Basic <base64>`)。
     pub auth_header: String,
 }
 
 impl LcuCredentials {
     /// 从进程命令行参数中解析凭据。
     ///
-    /// 参数格式：`--app-port=12345` `--remoting-auth-token=abcdef`
+    /// 参数格式：`--app-port=12345` `--remoting-auth-token=abcdef`。
     fn from_cmdline(args: &[impl AsRef<str>]) -> Option<Self> {
         use base64::Engine;
 

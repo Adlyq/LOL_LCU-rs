@@ -1,4 +1,4 @@
-//! HUD1: 左上角信息面板
+//! HUD1: 左上角信息面板。
 
 use std::ffi::c_void;
 use std::{mem, ptr, slice};
@@ -206,7 +206,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
     }
 }
 
-/// 使用 GDI Path API 优化的高性能描边渲染
+/// 使用 GDI Path API 优化的高性能描边渲染。
 unsafe fn draw_optimized_stroked_text(hdc: HDC, text: &str, x: i32, y: i32, color: COLORREF) {
     // SAFETY: hdc 是调用方创建并保持有效的设备上下文，GDI 对象在函数返回前释放。
     unsafe {

@@ -53,7 +53,7 @@ pub enum LcuApiError {
 pub struct LcuClient {
     pub(crate) client: Client,
     pub(crate) base_url: String,
-    /// 资产请求并发限制器（借鉴 `LeagueAkari` 的 `PQueue` 方案）
+    /// 资产请求并发限制器（借鉴 `LeagueAkari` 的 `PQueue` 方案）。
     pub(crate) asset_semaphore: Arc<Semaphore>,
 }
 
