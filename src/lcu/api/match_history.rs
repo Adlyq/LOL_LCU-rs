@@ -1,6 +1,13 @@
-use crate::lcu::api::{LcuApiError, LcuClient};
+//! 战绩查询接口（LCU 本地缓存与 SGP 回退）。
+
+use std::time::Duration;
+
+use tokio::time::sleep;
+
 use serde_json::{json, Value};
 use tracing::{debug, warn};
+
+use crate::lcu::api::{LcuApiError, LcuClient};
 
 impl LcuClient {
     /// 获取单场游戏的详细统计数据。
@@ -79,7 +86,7 @@ impl LcuClient {
             }
 
             retry_count += 1;
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            sleep(Duration::from_millis(600)).await;
         }
     }
 

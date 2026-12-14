@@ -29,7 +29,7 @@ pub fn get_grade_name(score: f64) -> &'static str {
 // ── 数据模型 ─────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Clone)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "评分结构保留完整字段，部分字段留给日志与后续展示")]
 pub struct PlayerPerformance {
     pub puuid: String,
     pub name: String,
@@ -39,9 +39,9 @@ pub struct PlayerPerformance {
     pub count: usize,
 }
 
-/// AkariScore 分项数据
+/// `AkariScore` 分项数据
 #[derive(Debug, Default, Clone)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "评分结构保留全部分项，便于调参与排查")]
 pub struct AkariScore {
     pub kda_score: f64,
     pub win_rate_score: f64,
@@ -55,9 +55,9 @@ pub struct AkariScore {
 
 // ── 核心逻辑 ─────────────────────────────────────────────────────
 
-/// 计算基于 LeagueAkari 详细对局数据的评分。
+/// 计算基于 `LeagueAkari` 详细对局数据的评分。
 ///
-/// 要求 `matches` 是详细的对局对象 (包含所有参与者的 stats)。
+/// 要求 `matches` 是详细的对局对象（包含所有参与者的 `stats`）。
 pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<AkariScore> {
     if matches.is_empty() {
         return None;
@@ -218,7 +218,7 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
     })
 }
 
-/// 兼容接口：计算评分。如果输入是详细数据，则使用 AkariScore。
+/// 兼容接口：计算评分。如果输入是详细数据，则使用 `AkariScore`。
 pub fn calculate_player_rating(puuid: &str, matches: &[Value]) -> Option<PlayerPerformance> {
     if matches.is_empty() {
         return None;

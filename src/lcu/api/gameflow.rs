@@ -1,3 +1,5 @@
+//! 游戏阶段与客户端控制接口。
+
 use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::Value;
 

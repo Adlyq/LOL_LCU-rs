@@ -1,8 +1,7 @@
+//! 业务逻辑层：事件、状态、战绩分析与后台任务。
+
 pub mod config;
 pub mod event;
-/// 业务逻辑层：游戏事件处理
-///
-/// 对应 Python 侧 `app/game_handlers.py`。
 pub mod handlers;
 pub mod main_loop;
 pub mod premade;

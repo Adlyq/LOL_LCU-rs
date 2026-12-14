@@ -1,20 +1,25 @@
+//! 核心事件循环：唯一的业务决策与 `RuntimeState` 写入点。
+
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
-use crate::app::event::{AppEvent, TrayAction};
+use crate::app::event::{AppEvent, ScoutTarget, TrayAction};
 use crate::app::premade::{extract_teams_from_gameflow_session, extract_teams_from_session};
 use crate::app::scout::ScoutService;
 use crate::app::sniper::SniperService;
 use crate::app::state::RuntimeState;
 use crate::app::viewmodel::ViewModel;
+use crate::app::{handlers, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
+use crate::lcu::websocket::LcuEvent;
 use crate::win::overlay::OverlaySender;
 use crate::win::winapi;
 
@@ -33,7 +38,7 @@ pub struct MainLoop {
     accept_timer: Option<u32>,
 
     // 缓存分析结果以便重新排序渲染
-    premade_msg: String,
+    premade_message: String,
     my_scores: HashMap<String, String>,
     their_scores: HashMap<String, String>,
 
@@ -62,7 +67,7 @@ impl MainLoop {
             api: None,
             hide_timer: None,
             accept_timer: None,
-            premade_msg: String::new(),
+            premade_message: String::new(),
             my_scores: HashMap::new(),
             their_scores: HashMap::new(),
             scout_token: None,
@@ -102,19 +107,19 @@ impl MainLoop {
                     let config_c = self.config.clone();
                     let t1 = lcu_token.clone();
                     tokio::spawn(async move {
-                        crate::app::tasks::memory_monitor_loop(api_c, config_c, t1).await;
+                        tasks::memory_monitor_loop(api_c, config_c, t1).await;
                     });
 
                     let api_c2 = api.clone();
                     let t2 = lcu_token.clone();
                     tokio::spawn(async move {
-                        crate::app::tasks::window_fix_loop(api_c2, t2).await;
+                        tasks::window_fix_loop(api_c2, t2).await;
                     });
 
                     let event_tx_c = self.event_tx.clone();
                     let t3 = lcu_token.clone();
                     tokio::spawn(async move {
-                        crate::app::tasks::window_position_monitor_loop(event_tx_c, t3).await;
+                        tasks::window_position_monitor_loop(event_tx_c, t3).await;
                     });
                 }
                 AppEvent::LcuDisconnected => {
@@ -165,11 +170,9 @@ impl MainLoop {
                 AppEvent::ScoutResult {
                     puuid,
                     content,
-                    is_premade,
-                    is_enemy,
+                    target,
                 } => {
-                    self.handle_scout_result(puuid, content, is_premade, is_enemy)
-                        .await;
+                    self.handle_scout_result(puuid, content, target).await;
                 }
                 AppEvent::WindowRectUpdated {
                     x,
@@ -190,12 +193,12 @@ impl MainLoop {
     }
 
     fn reset_scout_results(&mut self) {
-        self.premade_msg.clear();
+        self.premade_message.clear();
         self.my_scores.clear();
         self.their_scores.clear();
     }
 
-    async fn handle_lcu_event(&mut self, event: crate::lcu::websocket::LcuEvent) {
+    async fn handle_lcu_event(&mut self, event: LcuEvent) {
         match event.uri.as_str() {
             "/lol-gameflow/v1/gameflow-phase" => {
                 if let Some(phase) = event.payload.as_str() {
@@ -264,15 +267,10 @@ impl MainLoop {
 
         if phase == gameflow::IN_PROGRESS || phase == gameflow::GAME_START {
             let should_analyze = {
-                let mut s = self.state.lock();
-                if !s.premade_ingame_done {
-                    s.premade_ingame_done = true;
-                    true
-                } else if self.my_scores.is_empty() && self.their_scores.is_empty() {
-                    true
-                } else {
-                    false
-                }
+                let mut state = self.state.lock();
+                let first_ingame_analysis = !state.premade_ingame_done;
+                state.premade_ingame_done = true;
+                first_ingame_analysis || (self.my_scores.is_empty() && self.their_scores.is_empty())
             };
             if should_analyze {
                 self.start_ingame_scout().await;
@@ -391,7 +389,7 @@ impl MainLoop {
                 if let Some(api) = &self.api {
                     let api_c = api.clone();
                     tokio::spawn(async move {
-                        crate::app::handlers::handle_find_forgotten_loot(api_c).await;
+                        handlers::handle_find_forgotten_loot(api_c).await;
                     });
                 }
             }
@@ -453,14 +451,12 @@ impl MainLoop {
                         .unwrap_or("")
                         .to_owned();
                     let id_name = api_c.get_champion_id_name_map().await.unwrap_or_default();
-                    let (my_team, their_team, my_side, their_side) =
+                    let snapshot =
                         extract_teams_from_gameflow_session(&session, &my_puuid, &id_name);
 
-                    if !my_team.is_empty() {
+                    if !snapshot.my_team.is_empty() {
                         let scout = ScoutService::new(api_c, event_tx_c);
-                        scout
-                            .execute_full_scout(my_team, their_team, my_side, their_side, token)
-                            .await;
+                        scout.execute_full_scout(snapshot, token).await;
                     }
                 }
             });
@@ -478,18 +474,13 @@ impl MainLoop {
             let api_c = api.clone();
             let event_tx_c = self.event_tx.clone();
             tokio::spawn(async move {
-                let (my_raw, _their_raw, my_side, their_side) =
-                    extract_teams_from_session(&session);
-                let my_team: Vec<(String, String)> = my_raw
-                    .iter()
-                    .map(|(p, n, _)| (p.clone(), n.clone()))
-                    .collect();
+                let mut snapshot = extract_teams_from_session(&session);
+                // 选人阶段的敌方数据不在本地客户端，只分析我方。
+                snapshot.their_team.clear();
 
-                if !my_team.is_empty() {
+                if !snapshot.my_team.is_empty() {
                     let scout = ScoutService::new(api_c, event_tx_c);
-                    scout
-                        .execute_full_scout(my_team, Vec::new(), my_side, their_side, token)
-                        .await;
+                    scout.execute_full_scout(snapshot, token).await;
                 }
             });
         }
@@ -499,7 +490,7 @@ impl MainLoop {
         if let (Some(api), true) = (&self.api, self.config.lock().auto_honor_skip) {
             let api_c = api.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                sleep(Duration::from_secs(2)).await;
                 let _ = api_c.skip_honor_vote().await;
             });
         }
@@ -538,24 +529,20 @@ impl MainLoop {
         }
     }
 
-    async fn handle_scout_result(
-        &mut self,
-        puuid: String,
-        content: String,
-        is_premade: bool,
-        is_enemy: bool,
-    ) {
-        if is_premade {
-            self.premade_msg = content;
-        } else if is_enemy {
-            self.their_scores.insert(puuid, content);
-        } else {
-            self.my_scores.insert(puuid, content);
+    async fn handle_scout_result(&mut self, puuid: String, content: String, target: ScoutTarget) {
+        match target {
+            ScoutTarget::Premade => self.premade_message = content,
+            ScoutTarget::MyTeam => {
+                self.my_scores.insert(puuid, content);
+            }
+            ScoutTarget::EnemyTeam => {
+                self.their_scores.insert(puuid, content);
+            }
         }
 
         let mut lines = Vec::new();
-        if !self.premade_msg.is_empty() {
-            for line in self.premade_msg.lines() {
+        if !self.premade_message.is_empty() {
+            for line in self.premade_message.lines() {
                 lines.push(line.to_string());
             }
             lines.push(String::new());

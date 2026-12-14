@@ -1,10 +1,12 @@
+//! 战绩与组队分析服务。
+
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-use crate::app::event::AppEvent;
-use crate::app::premade::{analyze_premade, format_premade_message};
+use crate::app::event::{AppEvent, ScoutTarget};
+use crate::app::premade::{analyze_premade, format_premade_message, PlayerInfo, TeamSnapshot};
 use crate::app::prophet;
 use crate::lcu::api::LcuClient;
 
@@ -19,16 +21,18 @@ impl ScoutService {
     }
 
     /// 执行完整的对局分析 (组黑 + 战绩)
-    pub async fn execute_full_scout(
-        &self,
-        my_team: Vec<(String, String)>,
-        their_team: Vec<(String, String)>,
-        my_side: Option<u32>,
-        their_side: Option<u32>,
-        token: CancellationToken,
-    ) {
+    pub async fn execute_full_scout(&self, snapshot: TeamSnapshot, token: CancellationToken) {
         let api = self.api.clone();
         let event_tx = self.event_tx.clone();
+        let TeamSnapshot {
+            my_team,
+            their_team,
+            my_side,
+            their_side,
+        } = snapshot;
+        let to_pair = |player: PlayerInfo| (player.puuid, player.display_name);
+        let my_team: Vec<(String, String)> = my_team.into_iter().map(to_pair).collect();
+        let their_team: Vec<(String, String)> = their_team.into_iter().map(to_pair).collect();
 
         info!(
             "[Scout] 启动全量分析: 我方 {} 人, 对方 {} 人",
@@ -44,7 +48,7 @@ impl ScoutService {
 
             let (my_res, their_res) =
                 analyze_premade(&api, my_team.clone(), their_team.clone(), 2, 20).await;
-            let premade_msg = format_premade_message(&my_res, &their_res, my_side, their_side);
+            let premade_message = format_premade_message(&my_res, &their_res, my_side, their_side);
 
             if token.is_cancelled() {
                 return;
@@ -52,58 +56,42 @@ impl ScoutService {
             let _ = event_tx
                 .send(AppEvent::ScoutResult {
                     puuid: "TEAM_PREMADE".to_string(),
-                    content: premade_msg,
-                    is_premade: true,
-                    is_enemy: false,
+                    content: premade_message,
+                    target: ScoutTarget::Premade,
                 })
                 .await;
 
             // 2. Prophet 评分分析
             let mut set = JoinSet::new();
 
-            for (puuid, name) in my_team {
-                let api_c = api.clone();
-                let t_c = token.clone();
-                set.spawn(async move {
-                    if t_c.is_cancelled() {
-                        return None;
-                    }
-                    Some((
-                        puuid.clone(),
-                        name.clone(),
-                        Self::scout_player(&api_c, &puuid, &name).await,
-                        false,
-                    ))
-                });
-            }
-
-            for (puuid, name) in their_team {
-                let api_c = api.clone();
-                let t_c = token.clone();
-                set.spawn(async move {
-                    if t_c.is_cancelled() {
-                        return None;
-                    }
-                    Some((
-                        puuid.clone(),
-                        name.clone(),
-                        Self::scout_player(&api_c, &puuid, &name).await,
-                        true,
-                    ))
-                });
+            let teams = [
+                (my_team, ScoutTarget::MyTeam),
+                (their_team, ScoutTarget::EnemyTeam),
+            ];
+            for (team, target) in teams {
+                for (puuid, name) in team {
+                    let api_c = api.clone();
+                    let t_c = token.clone();
+                    set.spawn(async move {
+                        if t_c.is_cancelled() {
+                            return None;
+                        }
+                        let content = Self::scout_player(&api_c, &puuid, &name).await;
+                        Some((puuid, content, target))
+                    });
+                }
             }
 
             while let Some(Ok(res)) = set.join_next().await {
                 if token.is_cancelled() {
                     break;
                 }
-                if let Some((puuid, _name, content, is_enemy)) = res {
+                if let Some((puuid, content, target)) = res {
                     let _ = event_tx
                         .send(AppEvent::ScoutResult {
                             puuid,
                             content,
-                            is_premade: false,
-                            is_enemy,
+                            target,
                         })
                         .await;
                 }

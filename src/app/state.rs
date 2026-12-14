@@ -1,12 +1,17 @@
-//! 会议话状态管理
+//! 会话状态管理
+
+use std::sync::Arc;
 
 use parking_lot::Mutex;
-use std::sync::Arc;
 
 /// 全局共享会话状态
 pub type SharedState = Arc<Mutex<RuntimeState>>;
 
 /// 在内存中维护的实时状态
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "各分析阶段是否已执行是相互独立的会话位，用 enum 组合会引入无效状态"
+)]
 pub struct RuntimeState {
     /// 当前板凳席上的英雄 ID 列表 (用于抢人匹配)
     pub current_bench_ids: Vec<i64>,

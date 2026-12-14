@@ -3,9 +3,10 @@
 //! 统一行为：仅输出到控制台，不生成日志文件。
 
 use std::path::PathBuf;
+
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{fmt, EnvFilter};
 
 /// 初始化 tracing 日志。
 ///
@@ -13,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 pub fn init_logging(_log_dir: Option<PathBuf>) {
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let console_layer = tracing_subscriber::fmt::layer()
+    let console_layer = fmt::layer()
         .with_target(true)
         .with_level(true)
         .with_ansi(true);

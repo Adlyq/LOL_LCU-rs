@@ -7,7 +7,7 @@
 //! - 复杂业务逻辑（retry、状态判断）放在 `app` 层；
 //! - 错误统一包装为 `LcuApiError`。
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "LCU API 按领域提供完整封装，部分方法当前未被调用")]
 
 use anyhow::Result;
 use reqwest::{Client, Response};
@@ -48,12 +48,12 @@ pub enum LcuApiError {
 
 /// LCU HTTP API 客户端。
 ///
-/// `Clone` 开销极小（reqwest::Client 内部是 Arc）。
+/// `Clone` 开销极小（`reqwest::Client` 内部是 `Arc`）。
 #[derive(Clone, Debug)]
 pub struct LcuClient {
     pub(crate) client: Client,
     pub(crate) base_url: String,
-    /// 资产请求并发限制器 (借鉴 LeagueAkari 的 PQueue 方案)
+    /// 资产请求并发限制器（借鉴 `LeagueAkari` 的 `PQueue` 方案）
     pub(crate) asset_semaphore: Arc<Semaphore>,
 }
 

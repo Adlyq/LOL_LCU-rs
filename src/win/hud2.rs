@@ -1,12 +1,24 @@
 //! HUD2: 大乱斗板凳席交互层
 
-use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
+use std::ffi::c_void;
+use std::{mem, ptr, slice};
+
+use windows::Win32::Foundation::{
+    COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, CreatePen, DeleteDC, DeleteObject, GetDC, GetStockObject,
+    ReleaseDC, RoundRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, NULL_BRUSH, PS_SOLID,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, GetWindowLongPtrW, GetWindowRect, UpdateLayeredWindow, GWLP_USERDATA, HTCLIENT,
+    HTTRANSPARENT, ULW_ALPHA, WM_LBUTTONDOWN, WM_NCHITTEST,
+};
 
 use crate::app::event::AppEvent;
 use crate::win::base::rgb;
-use crate::win::overlay::WndState;
+use crate::win::overlay::WindowState;
 
 // 布局常量 (1920x1080 模板)
 const TEMPLATE_W: f64 = 1920.0;
@@ -29,22 +41,34 @@ const BENCH_R: f64 = BENCH_L + BENCH_W;
 const BENCH_B: f64 = BENCH_T + BENCH_H;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FRect {
+pub struct FloatRect {
     pub x: f64,
     pub y: f64,
-    pub w: f64,
-    pub h: f64,
+    pub width: f64,
+    pub height: f64,
 }
-impl FRect {
+
+impl FloatRect {
     pub fn contains(&self, px: f64, py: f64) -> bool {
-        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+        px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
     }
+
     pub fn right(&self) -> f64 {
-        self.x + self.w
+        self.x + self.width
     }
+
     pub fn bottom(&self) -> f64 {
-        self.y + self.h
+        self.y + self.height
     }
+}
+
+/// 预乘 alpha 的填充色。
+#[derive(Clone, Copy, Debug)]
+struct Rgba {
+    red: u8,
+    green: u8,
+    blue: u8,
+    alpha: u8,
 }
 
 pub unsafe extern "system" fn bench_wnd_proc(
@@ -53,269 +77,312 @@ pub unsafe extern "system" fn bench_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_NCHITTEST => {
-            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndState;
-            if !ptr.is_null() {
-                let state = &*ptr;
-                let sx = (lparam.0 & 0xffff) as i16 as i32;
-                let sy = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                let mut wr = RECT::default();
-                if GetWindowRect(hwnd, &mut wr).is_ok() {
-                    let px = (sx - wr.left) as f64;
-                    let py = (sy - wr.top) as f64;
-                    if hit_slot(px, py, state).is_some() {
-                        return LRESULT(HTCLIENT as isize);
+    // SAFETY: WndProc 由系统在创建窗口的线程调用；USERDATA 指向本线程创建并存活到进程结束的状态。
+    unsafe {
+        match msg {
+            WM_NCHITTEST => {
+                let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
+                if !state_ptr.is_null() {
+                    let state = &*state_ptr;
+                    let screen_x = (lparam.0 & 0xffff) as i16 as i32;
+                    let screen_y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                    let mut window_rect = RECT::default();
+                    if GetWindowRect(hwnd, &mut window_rect).is_ok() {
+                        let local_x = (screen_x - window_rect.left) as f64;
+                        let local_y = (screen_y - window_rect.top) as f64;
+                        if hit_slot(local_x, local_y, state).is_some() {
+                            return LRESULT(HTCLIENT as isize);
+                        }
                     }
                 }
+                LRESULT(HTTRANSPARENT as isize)
             }
-            LRESULT(HTTRANSPARENT as isize)
-        }
-        WM_LBUTTONDOWN => {
-            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndState;
-            if !ptr.is_null() {
-                let state = &*ptr;
-                let cx = (lparam.0 & 0xffff) as i16 as i32;
-                let cy = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                if let Some(idx) = hit_slot(cx as f64, cy as f64, state) {
-                    let _ = state.event_tx.try_send(AppEvent::BenchClick(idx));
+            WM_LBUTTONDOWN => {
+                let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
+                if !state_ptr.is_null() {
+                    let state = &*state_ptr;
+                    let client_x = (lparam.0 & 0xffff) as i16 as i32;
+                    let client_y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                    if let Some(index) = hit_slot(client_x as f64, client_y as f64, state) {
+                        let _ = state.event_tx.try_send(AppEvent::BenchClick(index));
+                    }
                 }
+                LRESULT(0)
             }
-            LRESULT(0)
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-pub fn get_bench_container_rect(win_w: i32, win_h: i32) -> FRect {
-    let scale_x = win_w as f64 / TEMPLATE_W;
-    let scale_y = win_h as f64 / TEMPLATE_H;
-    FRect {
+pub fn get_bench_container_rect(window_width: i32, window_height: i32) -> FloatRect {
+    let scale_x = window_width as f64 / TEMPLATE_W;
+    let scale_y = window_height as f64 / TEMPLATE_H;
+    FloatRect {
         x: BENCH_L * scale_x,
         y: BENCH_T * scale_y,
-        w: (BENCH_R - BENCH_L) * scale_x,
-        h: (BENCH_B - BENCH_T) * scale_y,
+        width: (BENCH_R - BENCH_L) * scale_x,
+        height: (BENCH_B - BENCH_T) * scale_y,
     }
 }
 
-pub fn get_slot_rect(index: usize, container: FRect, win_w: i32, win_h: i32) -> FRect {
-    let scale_x = win_w as f64 / TEMPLATE_W;
-    let scale_y = win_h as f64 / TEMPLATE_H;
-    let slot_w = SLOT_SIZE * scale_x;
-    let slot_h = SLOT_SIZE * scale_y;
+pub fn get_slot_rect(
+    index: usize,
+    container: FloatRect,
+    window_width: i32,
+    window_height: i32,
+) -> FloatRect {
+    let scale_x = window_width as f64 / TEMPLATE_W;
+    let scale_y = window_height as f64 / TEMPLATE_H;
+    let slot_width = SLOT_SIZE * scale_x;
+    let slot_height = SLOT_SIZE * scale_y;
 
-    FRect {
-        x: container.x + SLOTS_PADDING_H * scale_x + (index as f64 * (slot_w + SLOT_GAP * scale_x)),
+    FloatRect {
+        x: container.x
+            + SLOTS_PADDING_H * scale_x
+            + (index as f64 * (slot_width + SLOT_GAP * scale_x)),
         y: container.y + SLOTS_PADDING_V * scale_y,
-        w: slot_w,
-        h: slot_h,
+        width: slot_width,
+        height: slot_height,
     }
 }
 
-fn hit_slot(px: f64, py: f64, state: &WndState) -> Option<usize> {
+fn hit_slot(px: f64, py: f64, state: &WindowState) -> Option<usize> {
     if !state.vm.hud2_visible {
         return None;
     }
     // 使用 LCU 实际尺寸计算参考容器
-    let lcu_w = state.win_w;
-    let lcu_h = state.win_h;
-    if lcu_w <= 0 || lcu_h <= 0 {
+    let lcu_width = state.window_width;
+    let lcu_height = state.window_height;
+    if lcu_width <= 0 || lcu_height <= 0 {
         return None;
     }
 
-    let full_container = get_bench_container_rect(lcu_w, lcu_h);
+    let full_container = get_bench_container_rect(lcu_width, lcu_height);
     // 局部坐标系中，容器起始于 (0,0)
-    let local_container = FRect {
+    let local_container = FloatRect {
         x: 0.0,
         y: 0.0,
-        w: full_container.w,
-        h: full_container.h,
+        width: full_container.width,
+        height: full_container.height,
     };
 
     if !local_container.contains(px, py) {
         return None;
     }
 
-    for i in 0..BENCH_SLOT_COUNT {
-        let sr_full = get_slot_rect(i, full_container, lcu_w, lcu_h);
-        let sr = FRect {
-            x: sr_full.x - full_container.x,
-            y: sr_full.y - full_container.y,
-            w: sr_full.w,
-            h: sr_full.h,
+    for index in 0..BENCH_SLOT_COUNT {
+        let full_slot_rect = get_slot_rect(index, full_container, lcu_width, lcu_height);
+        let slot_rect = FloatRect {
+            x: full_slot_rect.x - full_container.x,
+            y: full_slot_rect.y - full_container.y,
+            width: full_slot_rect.width,
+            height: full_slot_rect.height,
         };
-        if sr.contains(px, py) {
-            return Some(i);
+        if slot_rect.contains(px, py) {
+            return Some(index);
         }
     }
     None
 }
 
-pub unsafe fn paint_bench(hwnd: HWND, state: &WndState) {
-    let mut rect = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut rect);
-    let hud_w = rect.right - rect.left;
-    let hud_h = rect.bottom - rect.top;
-    if hud_w <= 0 || hud_h <= 0 {
-        return;
-    }
-
-    // 使用 LCU 实际尺寸计算缩放，而不是 HUD2 窗口自身尺寸
-    let lcu_w = state.win_w;
-    let lcu_h = state.win_h;
-    if lcu_w <= 0 || lcu_h <= 0 {
-        return;
-    }
-
-    let hdc_screen = GetDC(HWND::default());
-    let hdc_mem = CreateCompatibleDC(hdc_screen);
-
-    let bi = BITMAPINFOHEADER {
-        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: hud_w,
-        biHeight: -hud_h,
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB.0,
-        ..Default::default()
-    };
-    let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-    let hbm = CreateDIBSection(
-        hdc_mem,
-        &BITMAPINFO {
-            bmiHeader: bi,
-            ..Default::default()
-        },
-        DIB_RGB_COLORS,
-        &mut bits_ptr,
-        HANDLE::default(),
-        0,
-    )
-    .expect("无法创建 DIBSection");
-    let old_bm = SelectObject(hdc_mem, hbm);
-
-    // 初始化全透明
-    std::ptr::write_bytes(bits_ptr, 0, (hud_w * hud_h * 4) as usize);
-    let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (hud_w * hud_h) as usize);
-
-    if state.vm.hud2_visible {
-        // 在 HUD2 内部绘图时，容器相对于自身的坐标应为 (0,0)
-        let full_container = get_bench_container_rect(lcu_w, lcu_h);
-        let local_container = FRect {
-            x: 0.0,
-            y: 0.0,
-            w: full_container.w,
-            h: full_container.h,
-        };
-        let scale_y = lcu_h as f64 / TEMPLATE_H;
-
-        // 填充容器背景 (Alpha=2)
-        fill_rect_alpha(pixels, hud_w, hud_h, local_container, 0, 0, 0, 2);
-
-        let pen_gray = CreatePen(PS_SOLID, 1, rgb(128, 128, 128));
-        let old_pen = SelectObject(hdc_mem, pen_gray);
-        let old_brush = SelectObject(hdc_mem, GetStockObject(NULL_BRUSH));
-        let _ = RoundRect(
-            hdc_mem,
-            local_container.x as i32,
-            local_container.y as i32,
-            local_container.right() as i32,
-            local_container.bottom() as i32,
-            (10.0 * scale_y) as i32,
-            (10.0 * scale_y) as i32,
-        );
-
-        let pen_slot = CreatePen(PS_SOLID, 1, rgb(160, 160, 160));
-        SelectObject(hdc_mem, pen_slot);
-        for i in 0..BENCH_SLOT_COUNT {
-            // 获取相对于 LCU 整体的槽位矩形，然后转换到局部坐标
-            let sr_full = get_slot_rect(i, full_container, lcu_w, lcu_h);
-            let sr = FRect {
-                x: sr_full.x - full_container.x,
-                y: sr_full.y - full_container.y,
-                w: sr_full.w,
-                h: sr_full.h,
-            };
-
-            if state.vm.hud2_selected_slot == Some(i) {
-                fill_rect_alpha(pixels, hud_w, hud_h, sr, 130, 255, 130, 65);
-            } else {
-                fill_rect_alpha(pixels, hud_w, hud_h, sr, 0, 0, 0, 2);
-            }
-            let _ = RoundRect(
-                hdc_mem,
-                sr.x as i32,
-                sr.y as i32,
-                sr.right() as i32,
-                sr.bottom() as i32,
-                (8.0 * scale_y) as i32,
-                (8.0 * scale_y) as i32,
-            );
+pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
+    // SAFETY: 调用方保证 hwnd 是本进程创建的板凳席窗口；GDI 对象在使用期间有效并成对释放。
+    unsafe {
+        let mut rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let hud_width = rect.right - rect.left;
+        let hud_height = rect.bottom - rect.top;
+        if hud_width <= 0 || hud_height <= 0 {
+            return;
         }
 
-        SelectObject(hdc_mem, old_pen);
-        SelectObject(hdc_mem, old_brush);
-        let _ = DeleteObject(pen_gray);
-        let _ = DeleteObject(pen_slot);
+        // 使用 LCU 实际尺寸计算缩放，而不是 HUD2 窗口自身尺寸
+        let lcu_width = state.window_width;
+        let lcu_height = state.window_height;
+        if lcu_width <= 0 || lcu_height <= 0 {
+            return;
+        }
+
+        let screen_dc = GetDC(HWND::default());
+        let memory_dc = CreateCompatibleDC(screen_dc);
+
+        let bitmap_info = BITMAPINFOHEADER {
+            biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: hud_width,
+            biHeight: -hud_height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = ptr::null_mut();
+        let bitmap = CreateDIBSection(
+            memory_dc,
+            &BITMAPINFO {
+                bmiHeader: bitmap_info,
+                ..Default::default()
+            },
+            DIB_RGB_COLORS,
+            &mut bits,
+            HANDLE::default(),
+            0,
+        )
+        .expect("无法创建 DIBSection");
+        let old_bitmap = SelectObject(memory_dc, bitmap);
+
+        // 初始化全透明
+        ptr::write_bytes(bits, 0, (hud_width * hud_height * 4) as usize);
+        let pixels = slice::from_raw_parts_mut(bits as *mut u32, (hud_width * hud_height) as usize);
+
+        if state.vm.hud2_visible {
+            // 在 HUD2 内部绘图时，容器相对于自身的坐标应为 (0,0)
+            let full_container = get_bench_container_rect(lcu_width, lcu_height);
+            let local_container = FloatRect {
+                x: 0.0,
+                y: 0.0,
+                width: full_container.width,
+                height: full_container.height,
+            };
+            let scale_y = lcu_height as f64 / TEMPLATE_H;
+
+            // 填充容器背景 (Alpha=2)
+            fill_rect_alpha(
+                pixels,
+                hud_width,
+                hud_height,
+                local_container,
+                Rgba {
+                    red: 0,
+                    green: 0,
+                    blue: 0,
+                    alpha: 2,
+                },
+            );
+
+            let gray_pen = CreatePen(PS_SOLID, 1, rgb(128, 128, 128));
+            let old_pen = SelectObject(memory_dc, gray_pen);
+            let old_brush = SelectObject(memory_dc, GetStockObject(NULL_BRUSH));
+            let _ = RoundRect(
+                memory_dc,
+                local_container.x as i32,
+                local_container.y as i32,
+                local_container.right() as i32,
+                local_container.bottom() as i32,
+                (10.0 * scale_y) as i32,
+                (10.0 * scale_y) as i32,
+            );
+
+            let slot_pen = CreatePen(PS_SOLID, 1, rgb(160, 160, 160));
+            SelectObject(memory_dc, slot_pen);
+            for index in 0..BENCH_SLOT_COUNT {
+                // 获取相对于 LCU 整体的槽位矩形，然后转换到局部坐标
+                let full_slot_rect = get_slot_rect(index, full_container, lcu_width, lcu_height);
+                let slot_rect = FloatRect {
+                    x: full_slot_rect.x - full_container.x,
+                    y: full_slot_rect.y - full_container.y,
+                    width: full_slot_rect.width,
+                    height: full_slot_rect.height,
+                };
+
+                if state.vm.hud2_selected_slot == Some(index) {
+                    fill_rect_alpha(
+                        pixels,
+                        hud_width,
+                        hud_height,
+                        slot_rect,
+                        Rgba {
+                            red: 130,
+                            green: 255,
+                            blue: 130,
+                            alpha: 65,
+                        },
+                    );
+                } else {
+                    fill_rect_alpha(
+                        pixels,
+                        hud_width,
+                        hud_height,
+                        slot_rect,
+                        Rgba {
+                            red: 0,
+                            green: 0,
+                            blue: 0,
+                            alpha: 2,
+                        },
+                    );
+                }
+                let _ = RoundRect(
+                    memory_dc,
+                    slot_rect.x as i32,
+                    slot_rect.y as i32,
+                    slot_rect.right() as i32,
+                    slot_rect.bottom() as i32,
+                    (8.0 * scale_y) as i32,
+                    (8.0 * scale_y) as i32,
+                );
+            }
+
+            SelectObject(memory_dc, old_pen);
+            SelectObject(memory_dc, old_brush);
+            let _ = DeleteObject(gray_pen);
+            let _ = DeleteObject(slot_pen);
+        }
+
+        let destination_point = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        let source_point = POINT { x: 0, y: 0 };
+        let destination_size = SIZE {
+            cx: hud_width,
+            cy: hud_height,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            Some(&destination_point),
+            Some(&destination_size),
+            memory_dc,
+            Some(&source_point),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+
+        SelectObject(memory_dc, old_bitmap);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(memory_dc);
+        ReleaseDC(HWND::default(), screen_dc);
     }
-
-    let pt_dst = POINT {
-        x: rect.left,
-        y: rect.top,
-    };
-    let pt_src = POINT { x: 0, y: 0 };
-    let size_dst = SIZE {
-        cx: hud_w,
-        cy: hud_h,
-    };
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: 255,
-        AlphaFormat: AC_SRC_ALPHA as u8,
-    };
-    let _ = UpdateLayeredWindow(
-        hwnd,
-        hdc_screen,
-        Some(&pt_dst),
-        Some(&size_dst),
-        hdc_mem,
-        Some(&pt_src),
-        COLORREF(0),
-        Some(&blend),
-        ULW_ALPHA,
-    );
-
-    SelectObject(hdc_mem, old_bm);
-    let _ = DeleteObject(hbm);
-    let _ = DeleteDC(hdc_mem);
-    ReleaseDC(HWND::default(), hdc_screen);
 }
 
 fn fill_rect_alpha(
     pixels: &mut [u32],
-    win_w: i32,
-    win_h: i32,
-    rect: FRect,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
+    window_width: i32,
+    window_height: i32,
+    rect: FloatRect,
+    color: Rgba,
 ) {
     let x0 = rect.x.round() as i32;
     let y0 = rect.y.round() as i32;
-    let x1 = (rect.x + rect.w).round() as i32;
-    let y1 = (rect.y + rect.h).round() as i32;
+    let x1 = (rect.x + rect.width).round() as i32;
+    let y1 = (rect.y + rect.height).round() as i32;
 
-    let alpha_f = a as f32 / 255.0;
-    let pr = (r as f32 * alpha_f) as u32;
-    let pg = (g as f32 * alpha_f) as u32;
-    let pb = (b as f32 * alpha_f) as u32;
-    let color = (a as u32) << 24 | pr << 16 | pg << 8 | pb;
+    let alpha_factor = f32::from(color.alpha) / 255.0;
+    let red = (f32::from(color.red) * alpha_factor) as u32;
+    let green = (f32::from(color.green) * alpha_factor) as u32;
+    let blue = (f32::from(color.blue) * alpha_factor) as u32;
+    let packed = (u32::from(color.alpha) << 24) | (red << 16) | (green << 8) | blue;
 
-    for y in y0.max(0)..y1.min(win_h) {
-        for x in x0.max(0)..x1.min(win_w) {
-            pixels[(y * win_w + x) as usize] = color;
+    for y in y0.max(0)..y1.min(window_height) {
+        for x in x0.max(0)..x1.min(window_width) {
+            pixels[(y * window_width + x) as usize] = packed;
         }
     }
 }

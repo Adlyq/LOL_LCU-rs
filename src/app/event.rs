@@ -1,3 +1,5 @@
+//! 事件总线：所有输入统一转成 `AppEvent` 交给 `MainLoop`。
+
 use crate::lcu::api::LcuClient;
 use crate::lcu::websocket::LcuEvent;
 
@@ -31,8 +33,7 @@ pub enum AppEvent {
     ScoutResult {
         puuid: String,
         content: String,
-        is_premade: bool,
-        is_enemy: bool,
+        target: ScoutTarget,
     },
 
     /// 窗口比例/位置更新
@@ -46,6 +47,17 @@ pub enum AppEvent {
 
     /// 程序退出信号
     Quit,
+}
+
+/// 一条战绩分析结果归属于哪一方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoutTarget {
+    /// 预组队（几黑）分析结果，`content` 是整段排版文本。
+    Premade,
+    /// 我方玩家评分。
+    MyTeam,
+    /// 敌方玩家评分。
+    EnemyTeam,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

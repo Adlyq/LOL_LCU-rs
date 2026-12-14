@@ -1,11 +1,12 @@
 //! 预组队（几黑）分析
 //!
-//! 算法逻辑完全参考 LeagueAkari (ongoing-game 模块)：
-//! 1. 从当前对局（Gameflow Session 或 ChampSelect Session）中获取所有玩家的 PUUID。
-//! 2. 批量拉取所有玩家最近的战绩（默认 20 场），提取每一场的 GameID 和 胜负结果(win)。
-//! 3. 推断预组队：若两个玩家在历史战绩中多次（阈值默认为 3）出现在同一个 GameID 且胜负结果一致，则认为其是预组队。
-//! 4. 使用并查集 (UnionFind) 将相互关联的玩家合并为最终的分组。
+//! 算法逻辑参考 `LeagueAkari` (ongoing-game 模块)：
+//! 1. 从当前对局（`Gameflow Session` 或 `ChampSelect Session`）中获取所有玩家的 `PUUID`。
+//! 2. 批量拉取所有玩家最近的战绩（默认 20 场），提取每一场的 `GameID` 和胜负结果（`win`）。
+//! 3. 推断预组队：若两个玩家在历史战绩中多次（阈值默认为 3）出现在同一个 `GameID` 且胜负结果一致，则认为其是预组队。
+//! 4. 使用并查集（`UnionFind`）将相互关联的玩家合并为最终的分组。
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -30,18 +31,21 @@ pub struct PremadeGroup {
     pub times: usize,
 }
 
-type ChampSelectTeamData = (
-    Vec<(String, String, i64)>,
-    Vec<(String, String, i64)>,
-    Option<u32>,
-    Option<u32>,
-);
-type GameflowTeamData = (
-    Vec<(String, String)>,
-    Vec<(String, String)>,
-    Option<u32>,
-    Option<u32>,
-);
+/// 单个玩家的唯一标识与展示名。
+#[derive(Debug, Clone)]
+pub struct PlayerInfo {
+    pub puuid: String,
+    pub display_name: String,
+}
+
+/// 一局对局中双方的阵容快照。
+#[derive(Debug, Clone, Default)]
+pub struct TeamSnapshot {
+    pub my_team: Vec<PlayerInfo>,
+    pub their_team: Vec<PlayerInfo>,
+    pub my_side: Option<u32>,
+    pub their_side: Option<u32>,
+}
 
 // ── 分析入口 ──────────────────────────────────────────────────────
 
@@ -72,7 +76,7 @@ pub async fn analyze_premade(
 
 // ── 战绩数据获取 ──────────────────────────────────────────────────
 
-/// 并发拉取玩家战绩，返回 PUUID -> Map<GameID, Win>。
+/// 并发拉取玩家战绩，返回 `PUUID -> Map<GameID, Win>`。
 async fn fetch_all_player_game_histories(
     api: &LcuClient,
     players: &[(String, String)],
@@ -109,7 +113,7 @@ async fn fetch_all_player_game_histories(
     result
 }
 
-/// 拉取单人战绩，提取 (GameID, Win)。
+/// 拉取单人战绩，提取 `(GameID, Win)`。
 async fn fetch_player_game_id_win_map(
     api: &LcuClient,
     puuid: &str,
@@ -244,7 +248,7 @@ fn calc_inferred_premade(
         });
     }
 
-    final_groups.sort_by(|a, b| b.summoner_names.len().cmp(&a.summoner_names.len()));
+    final_groups.sort_by_key(|group| Reverse(group.summoner_names.len()));
 
     TeamPremade {
         team_name: team_name.to_owned(),
@@ -270,8 +274,8 @@ fn count_common_games(a: Option<&HashMap<i64, bool>>, b: Option<&HashMap<i64, bo
 
 // ── Session 提取工具 ──────────────────────────────────────────────
 
-pub fn extract_teams_from_session(session: &Value) -> ChampSelectTeamData {
-    let extract = |key: &str| -> Vec<(String, String, i64)> {
+pub fn extract_teams_from_session(session: &Value) -> TeamSnapshot {
+    let extract = |key: &str| -> Vec<PlayerInfo> {
         let players_val = session.get(key).and_then(|v| v.as_array());
         let mut result = Vec::new();
 
@@ -326,14 +330,10 @@ pub fn extract_teams_from_session(session: &Value) -> ChampSelectTeamData {
                     "召唤师".to_owned()
                 };
 
-                let champ_id = p
-                    .get("championId")
-                    .and_then(|v| v.as_i64())
-                    .filter(|&id| id != 0)
-                    .or_else(|| p.get("championPickIntent").and_then(|v| v.as_i64()))
-                    .unwrap_or(0);
-
-                result.push((puuid, name, champ_id));
+                result.push(PlayerInfo {
+                    puuid,
+                    display_name: name,
+                });
             }
         }
         result
@@ -358,7 +358,12 @@ pub fn extract_teams_from_session(session: &Value) -> ChampSelectTeamData {
         .and_then(|p| p.get("team"))
         .and_then(|v| v.as_u64())
         .map(|v| v as u32);
-    (my_team, their_team, my_side, their_side)
+    TeamSnapshot {
+        my_team,
+        their_team,
+        my_side,
+        their_side,
+    }
 }
 
 /// 从游戏进行中 (Gameflow) Session 提取玩家。
@@ -367,10 +372,10 @@ pub fn extract_teams_from_gameflow_session(
     session: &Value,
     my_puuid: &str,
     id_name_map: &HashMap<i64, String>,
-) -> GameflowTeamData {
+) -> TeamSnapshot {
     let game_data = session.get("gameData").unwrap_or(session);
 
-    let extract_team = |key: &str| -> Vec<(String, String)> {
+    let extract_team = |key: &str| -> Vec<PlayerInfo> {
         let players_val = game_data.get(key).and_then(|v| v.as_array());
         let mut result = Vec::new();
 
@@ -433,7 +438,10 @@ pub fn extract_teams_from_gameflow_session(
                     name
                 };
 
-                result.push((puuid, label));
+                result.push(PlayerInfo {
+                    puuid,
+                    display_name: label,
+                });
             }
         }
         result
@@ -451,7 +459,9 @@ pub fn extract_teams_from_gameflow_session(
             .and_then(|v| v.as_str())
             .map(|s| s.to_owned());
         if let Some(p_id) = lp_puuid {
-            if !t1.iter().any(|(p, _)| p == &p_id) && !t2.iter().any(|(p, _)| p == &p_id) {
+            if !t1.iter().any(|player| player.puuid == p_id)
+                && !t2.iter().any(|player| player.puuid == p_id)
+            {
                 let team_id = lp.get("teamId").and_then(|v| v.as_i64()).unwrap_or(0);
                 let champ_id = lp.get("championId").and_then(|v| v.as_i64()).unwrap_or(0);
                 let champ_name = id_name_map
@@ -461,9 +471,15 @@ pub fn extract_teams_from_gameflow_session(
 
                 // 根据 teamId 分配 (100: TeamOne/Blue, 200: TeamTwo/Red)
                 if team_id == 100 {
-                    t1.push((p_id, champ_name));
+                    t1.push(PlayerInfo {
+                        puuid: p_id,
+                        display_name: champ_name,
+                    });
                 } else {
-                    t2.push((p_id, champ_name));
+                    t2.push(PlayerInfo {
+                        puuid: p_id,
+                        display_name: champ_name,
+                    });
                 }
             }
         }
@@ -479,7 +495,9 @@ pub fn extract_teams_from_gameflow_session(
             let Some(p_id) = puuid else { continue };
 
             // 如果该玩家既不在 t1 也不在 t2
-            if !t1.iter().any(|(p, _)| p == &p_id) && !t2.iter().any(|(p, _)| p == &p_id) {
+            if !t1.iter().any(|player| player.puuid == p_id)
+                && !t2.iter().any(|player| player.puuid == p_id)
+            {
                 let team_id = p.get("teamId").and_then(|v| v.as_i64()).unwrap_or(0);
                 let champ_id = p.get("championId").and_then(|v| v.as_i64()).unwrap_or(0);
                 let champ_name = id_name_map
@@ -488,9 +506,15 @@ pub fn extract_teams_from_gameflow_session(
                     .unwrap_or_else(|| "未知召唤师".into());
 
                 if team_id == 100 {
-                    t1.push((p_id, champ_name));
+                    t1.push(PlayerInfo {
+                        puuid: p_id,
+                        display_name: champ_name,
+                    });
                 } else if team_id == 200 {
-                    t2.push((p_id, champ_name));
+                    t2.push(PlayerInfo {
+                        puuid: p_id,
+                        display_name: champ_name,
+                    });
                 }
             }
         }
@@ -504,11 +528,21 @@ pub fn extract_teams_from_gameflow_session(
     }
 
     // 确定哪边是我方
-    let my_in_t1 = t1.iter().any(|(p, _)| p == my_puuid);
+    let my_in_t1 = t1.iter().any(|player| player.puuid == my_puuid);
     if my_in_t1 {
-        (t1, t2, Some(100), Some(200))
+        TeamSnapshot {
+            my_team: t1,
+            their_team: t2,
+            my_side: Some(100),
+            their_side: Some(200),
+        }
     } else {
-        (t2, t1, Some(200), Some(100))
+        TeamSnapshot {
+            my_team: t2,
+            their_team: t1,
+            my_side: Some(200),
+            their_side: Some(100),
+        }
     }
 }
 
@@ -531,7 +565,7 @@ pub fn format_premade_message(
             return None;
         }
         // 这里的头不再包含蓝红队字样，因为已经提到总标题了
-        let head = format!("{}", t.team_name);
+        let head = t.team_name.clone();
         let g_strs: Vec<String> = t
             .groups
             .iter()

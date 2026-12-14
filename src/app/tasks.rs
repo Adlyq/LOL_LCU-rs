@@ -5,7 +5,7 @@
 //! - 客户端窗口比例自动修复 (独立运行)
 //! - Overlay 坐标同步监控
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -16,7 +16,7 @@ use crate::app::event::AppEvent;
 use crate::lcu::api::LcuClient;
 use crate::win::winapi;
 
-/// 窗口比例修复循环：独立运行，直接调用 WinAPI 修复客户端异常，不干预助手逻辑。
+/// 窗口比例修复循环：独立运行，直接调用 `WinAPI` 修复客户端异常，不干预助手逻辑。
 pub async fn window_fix_loop(api: LcuClient, token: CancellationToken) {
     loop {
         if token.is_cancelled() {
@@ -68,13 +68,13 @@ pub async fn window_position_monitor_loop(
     }
 }
 
-/// 内存监控循环：当 LeagueClientUx.exe 内存超限时自动触发热重载。
+/// 内存监控循环：当 `LeagueClientUx.exe` 内存超限时自动触发热重载。
 pub async fn memory_monitor_loop(api: LcuClient, config: SharedConfig, token: CancellationToken) {
     const CHECK_INTERVAL_SECS: u64 = 5 * 60;
     const COOLDOWN_SECS: u64 = 30 * 60;
     const SAFE_PHASES: &[&str] = &["None", "Lobby", "Matchmaking", "EndOfGame", ""];
 
-    let mut last_reload: Option<std::time::Instant> = None;
+    let mut last_reload: Option<Instant> = None;
 
     loop {
         if token.is_cancelled() {
@@ -87,8 +87,8 @@ pub async fn memory_monitor_loop(api: LcuClient, config: SharedConfig, token: Ca
         }
 
         let (enabled, threshold_mb) = {
-            let cfg = config.lock();
-            (cfg.memory_monitor, cfg.memory_threshold_mb)
+            let settings = config.lock();
+            (settings.memory_monitor, settings.memory_threshold_mb)
         };
         if !enabled {
             continue;
@@ -108,28 +108,28 @@ pub async fn memory_monitor_loop(api: LcuClient, config: SharedConfig, token: Ca
             continue;
         }
 
-        let mem_mb = get_lcu_ux_memory_mb();
-        if mem_mb == 0 || mem_mb < threshold_mb {
+        let memory_mb = get_lcu_ux_memory_mb();
+        if memory_mb == 0 || memory_mb < threshold_mb {
             continue;
         }
 
-        warn!("LeagueClientUx 内存 {mem_mb} MB 超过阈值 {threshold_mb} MB，触发自动热重载...");
+        warn!("LeagueClientUx 内存 {memory_mb} MB 超过阈值 {threshold_mb} MB，触发自动热重载...");
         if api.reload_ux().await.is_ok() {
             info!("内存超限热重载已触发");
-            last_reload = Some(std::time::Instant::now());
+            last_reload = Some(Instant::now());
         }
     }
 }
 
 fn get_lcu_ux_memory_mb() -> u64 {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut sys = System::new();
-    sys.refresh_processes_specifics(
+    let mut system = System::new();
+    system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         false,
         ProcessRefreshKind::new().with_memory(),
     );
-    for process in sys.processes().values() {
+    for process in system.processes().values() {
         if process
             .name()
             .to_string_lossy()

@@ -1,13 +1,24 @@
 //! 系统托盘与菜单管理
 
+use std::mem;
+
 use tracing::info;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::*;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, GetSystemMetrics,
+    GetWindowLongPtrW, LoadIconW, LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
+    GWLP_USERDATA, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_NULL,
+    WM_RBUTTONUP, WM_USER,
+};
 
 use crate::app::event::{AppEvent, TrayAction};
+use crate::win::overlay::WindowState;
 use crate::win::winapi::to_wide;
 
 pub const WM_TRAY_ICON: u32 = WM_USER + 100;
@@ -30,98 +41,103 @@ pub unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_TRAY_ICON {
-        let event = (lparam.0 as u32) & 0xffff;
-        if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
-            show_tray_menu(hwnd);
+    // SAFETY: WndProc 由系统在 UI 线程调用，托盘窗口与状态由本线程创建且存活到进程结束。
+    unsafe {
+        if msg == WM_TRAY_ICON {
+            let event = (lparam.0 as u32) & 0xffff;
+            if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
+                show_tray_menu(hwnd);
+            }
+            return LRESULT(0);
         }
-        return LRESULT(0);
+        DefWindowProcW(hwnd, msg, wparam, lparam)
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
 pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
-    use crate::win::overlay::WndState;
-    let ptr = GetWindowLongPtrW(tray_hwnd, GWLP_USERDATA) as *const WndState;
-    if ptr.is_null() {
-        return;
-    }
-    let state = &*ptr;
+    // SAFETY: 托盘窗口的 USERDATA 指向 UI 线程创建并存活到进程结束的状态。
+    unsafe {
+        let state_ptr = GetWindowLongPtrW(tray_hwnd, GWLP_USERDATA) as *const WindowState;
+        if state_ptr.is_null() {
+            return;
+        }
+        let state = &*state_ptr;
 
-    let hmenu = CreatePopupMenu().expect("无法创建弹出菜单");
+        let menu = CreatePopupMenu().expect("无法创建弹出菜单");
 
-    let _ = AppendMenuW(
-        hmenu,
-        MF_STRING,
-        ID_FIX_WINDOW,
-        PCWSTR(to_wide("修复客户端窗口比例").as_ptr()),
-    );
-    let _ = AppendMenuW(
-        hmenu,
-        MF_STRING,
-        ID_FIND_LOOT,
-        PCWSTR(to_wide("找回一些遗忘的东西").as_ptr()),
-    );
-    let _ = AppendMenuW(
-        hmenu,
-        MF_STRING,
-        ID_PLAY_AGAIN,
-        PCWSTR(to_wide("退出结算页面").as_ptr()),
-    );
-    let _ = AppendMenuW(
-        hmenu,
-        MF_STRING,
-        ID_RELOAD_UX,
-        PCWSTR(to_wide("热重载客户端").as_ptr()),
-    );
-    let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-
-    {
-        let config = state.config.lock();
-        let add_check_item = |id, text: &str, checked: bool| {
-            let mut flags = MF_STRING;
-            if checked {
-                flags |= MF_CHECKED;
-            }
-            let title = to_wide(text);
-            let _ = AppendMenuW(hmenu, flags, id, PCWSTR(title.as_ptr()));
-        };
-        add_check_item(ID_AUTO_ACCEPT, "自动接受对局", config.auto_accept_enabled);
-        add_check_item(ID_AUTO_HONOR, "自动点赞跳过", config.auto_honor_skip);
-        add_check_item(
-            ID_PREMADE_CHAMP,
-            "选人阶段组队分析",
-            config.premade_champ_select,
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_FIX_WINDOW,
+            PCWSTR(to_wide("修复客户端窗口比例").as_ptr()),
         );
-        add_check_item(ID_MEMORY_MONITOR, "内存监控自动重载", config.memory_monitor);
-    }
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_FIND_LOOT,
+            PCWSTR(to_wide("找回一些遗忘的东西").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_PLAY_AGAIN,
+            PCWSTR(to_wide("退出结算页面").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_RELOAD_UX,
+            PCWSTR(to_wide("热重载客户端").as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
-    let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-    let quit_title = to_wide("退出程序");
-    let _ = AppendMenuW(hmenu, MF_STRING, ID_QUIT, PCWSTR(quit_title.as_ptr()));
+        {
+            let config = state.config.lock();
+            let add_check_item = |id: usize, text: &str, checked: bool| {
+                let mut flags = MF_STRING;
+                if checked {
+                    flags |= MF_CHECKED;
+                }
+                let title = to_wide(text);
+                let _ = AppendMenuW(menu, flags, id, PCWSTR(title.as_ptr()));
+            };
+            add_check_item(ID_AUTO_ACCEPT, "自动接受对局", config.auto_accept_enabled);
+            add_check_item(ID_AUTO_HONOR, "自动点赞跳过", config.auto_honor_skip);
+            add_check_item(
+                ID_PREMADE_CHAMP,
+                "选人阶段组队分析",
+                config.premade_champ_select,
+            );
+            add_check_item(ID_MEMORY_MONITOR, "内存监控自动重载", config.memory_monitor);
+        }
 
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let _ = SetForegroundWindow(tray_hwnd);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let quit_title = to_wide("退出程序");
+        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(quit_title.as_ptr()));
 
-    let cmd = TrackPopupMenu(
-        hmenu,
-        TPM_RIGHTBUTTON | TPM_RETURNCMD,
-        pt.x,
-        pt.y,
-        0,
-        tray_hwnd,
-        None,
-    );
-    let _ = PostMessageW(tray_hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-    let _ = DestroyMenu(hmenu);
+        let mut cursor_position = POINT::default();
+        let _ = GetCursorPos(&mut cursor_position);
+        let _ = SetForegroundWindow(tray_hwnd);
 
-    if cmd.0 != 0 {
-        handle_menu_command(state, cmd.0 as usize);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            cursor_position.x,
+            cursor_position.y,
+            0,
+            tray_hwnd,
+            None,
+        );
+        let _ = PostMessageW(tray_hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+
+        if command.0 != 0 {
+            handle_menu_command(state, command.0 as usize);
+        }
     }
 }
 
-unsafe fn handle_menu_command(state: &crate::win::overlay::WndState, id: usize) {
+fn handle_menu_command(state: &WindowState, id: usize) {
     match id {
         ID_FIX_WINDOW => {
             let _ = state
@@ -172,33 +188,42 @@ unsafe fn handle_menu_command(state: &crate::win::overlay::WndState, id: usize) 
     }
 }
 
+#[expect(
+    clippy::manual_dangling_ptr,
+    reason = "Win32 MAKEINTRESOURCE 约定：资源 ID 以指针形式传递"
+)]
 pub unsafe fn add_tray_icon(hwnd: HWND) {
-    let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
-    let hicon = LoadImageW(
-        hinstance,
-        PCWSTR(1 as _),
-        IMAGE_ICON,
-        GetSystemMetrics(SM_CXSMICON),
-        GetSystemMetrics(SM_CYSMICON),
-        LR_DEFAULTCOLOR,
-    )
-    .map(|h| HICON(h.0))
-    .unwrap_or_else(|_| LoadIconW(HINSTANCE::default(), IDI_APPLICATION).unwrap());
+    // SAFETY: 托盘窗口由 UI 线程创建；NOTIFYICONDATAW 在调用期间有效。
+    unsafe {
+        let hinstance: HINSTANCE = GetModuleHandleW(None).expect("无法获取当前模块句柄").into();
+        let icon = LoadImageW(
+            hinstance,
+            PCWSTR(1_usize as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
+        .map(|handle| HICON(handle.0))
+        .unwrap_or_else(|_| {
+            LoadIconW(HINSTANCE::default(), IDI_APPLICATION).expect("加载默认应用图标失败")
+        });
 
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: TRAY_UID,
-        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-        uCallbackMessage: WM_TRAY_ICON,
-        hIcon: hicon,
-        ..Default::default()
-    };
+        let mut notify_icon_data = NOTIFYICONDATAW {
+            cbSize: mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: TRAY_UID,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_TRAY_ICON,
+            hIcon: icon,
+            ..Default::default()
+        };
 
-    let tip = to_wide("LOL_LCU 助手");
-    let len = tip.len().min(nid.szTip.len() - 1);
-    nid.szTip[..len].copy_from_slice(&tip[..len]);
+        let tip = to_wide("LOL_LCU 助手");
+        let tip_length = tip.len().min(notify_icon_data.szTip.len() - 1);
+        notify_icon_data.szTip[..tip_length].copy_from_slice(&tip[..tip_length]);
 
-    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-    info!("系统托盘图标已添加");
+        let _ = Shell_NotifyIconW(NIM_ADD, &notify_icon_data);
+        info!("系统托盘图标已添加");
+    }
 }

@@ -1,10 +1,19 @@
+//! 战利品扫描与领取。
+
+use std::fmt::Write;
+
 use tracing::{debug, error, info};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDOK, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+};
 
 use crate::lcu::api::LcuClient;
+use crate::win::winapi;
 
 pub async fn handle_find_forgotten_loot(api: LcuClient) {
-    let loot_list = match api.get_player_loot().await {
+    let loot_payload = match api.get_player_loot().await {
         Ok(v) => v,
         Err(e) => {
             error!("获取战利品失败: {e}");
@@ -12,7 +21,7 @@ pub async fn handle_find_forgotten_loot(api: LcuClient) {
         }
     };
 
-    let Some(loots) = loot_list.as_array() else {
+    let Some(loots) = loot_payload.as_array() else {
         return;
     };
     let mut claimable = Vec::new();
@@ -54,11 +63,10 @@ pub async fn handle_find_forgotten_loot(api: LcuClient) {
     }
 
     if claimable.is_empty() {
+        // SAFETY: MessageBoxW 只读取以 NUL 结尾的 UTF-16 缓冲区，缓冲区在调用期间存活。
         unsafe {
-            use windows::core::PCWSTR;
-            use windows::Win32::UI::WindowsAndMessaging::*;
-            let text = crate::win::winapi::to_wide("没有发现可领取的遗忘资源。");
-            let caption = crate::win::winapi::to_wide("战利品检查");
+            let text = winapi::to_wide("没有发现可领取的遗忘资源。");
+            let caption = winapi::to_wide("战利品检查");
             MessageBoxW(
                 HWND::default(),
                 PCWSTR(text.as_ptr()),
@@ -69,25 +77,26 @@ pub async fn handle_find_forgotten_loot(api: LcuClient) {
         return;
     }
 
-    let mut list_str = String::new();
+    let mut loot_list = String::new();
     for (_, name, _, count) in &claimable {
-        list_str.push_str(&format!(" - {} (数量: {})\n", name, count));
+        let _ = writeln!(loot_list, " - {name} (数量: {count})");
     }
 
-    let msg = format!("发现以下可领取资源：\n\n{}\n是否立即找回？", list_str);
+    let message = format!("发现以下可领取资源：\n\n{loot_list}\n是否立即找回？");
 
-    let confirm = unsafe {
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        let text = crate::win::winapi::to_wide(&msg);
-        let caption = crate::win::winapi::to_wide("找回遗忘的东西");
-        let res = MessageBoxW(
-            HWND::default(),
-            PCWSTR(text.as_ptr()),
-            PCWSTR(caption.as_ptr()),
-            MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
-        );
-        res == IDOK
+    let confirm = {
+        // SAFETY: MessageBoxW 只读取以 NUL 结尾的 UTF-16 缓冲区，缓冲区在调用期间存活。
+        unsafe {
+            let text = winapi::to_wide(&message);
+            let caption = winapi::to_wide("找回遗忘的东西");
+            let result = MessageBoxW(
+                HWND::default(),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(caption.as_ptr()),
+                MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
+            );
+            result == IDOK
+        }
     };
 
     if confirm {

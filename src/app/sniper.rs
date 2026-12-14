@@ -1,5 +1,8 @@
+//! 板凳席循环抢英雄服务。
+
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -41,7 +44,7 @@ impl SniperService {
 
                 // 2. 间隔
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+                    _ = sleep(Duration::from_millis(300)) => {}
                     _ = token.cancelled() => break,
                 }
 

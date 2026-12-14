@@ -10,8 +10,11 @@ use native_tls::TlsConnector;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::handshake::client;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async_tls_with_config, Connector};
 use tracing::{debug, error, info, trace, warn};
 
@@ -28,7 +31,7 @@ pub struct LcuEvent {
 
 pub struct WsHandle {
     pub tx: broadcast::Sender<LcuEvent>,
-    _task: tokio::task::JoinHandle<()>,
+    _task: JoinHandle<()>,
 }
 
 impl WsHandle {
@@ -52,10 +55,7 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")
-        .header(
-            "Sec-WebSocket-Key",
-            tokio_tungstenite::tungstenite::handshake::client::generate_key(),
-        )
+        .header("Sec-WebSocket-Key", client::generate_key())
         .body(())?;
 
     let config = WebSocketConfig {
@@ -78,16 +78,14 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
 
     // 订阅所有事件 (Json RPC [5, "OnJsonApiEvent"])
     write
-        .send(tokio_tungstenite::tungstenite::Message::Text(
-            json!([5, "OnJsonApiEvent"]).to_string(),
-        ))
+        .send(Message::Text(json!([5, "OnJsonApiEvent"]).to_string()))
         .await?;
     info!("已成功订阅 LCU OnJsonApiEvent");
 
     let task = tokio::spawn(async move {
         while let Some(msg) = read.next().await {
             match msg {
-                Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
+                Ok(Message::Text(text)) => {
                     trace!("WS 原始消息: {}", text);
                     if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&text) {
                         if arr.len() >= 3 && arr[0] == 8 && arr[1] == "OnJsonApiEvent" {
@@ -106,7 +104,7 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
                         }
                     }
                 }
-                Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => {
+                Ok(Message::Close(_)) => {
                     warn!("LCU WebSocket 连接已关闭");
                     break;
                 }

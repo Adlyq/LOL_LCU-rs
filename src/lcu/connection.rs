@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, ClientBuilder};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::time::sleep;
@@ -22,7 +23,6 @@ const LCU_PROCESS_NAMES: &[&str] = &["leagueclient.exe", "leagueclientux.exe"];
 #[derive(Debug, Clone)]
 pub struct LcuCredentials {
     pub port: u16,
-    #[allow(dead_code)]
     pub auth_token: String,
     /// 预计算的 Basic Auth header 值 (`Basic <base64>`)
     pub auth_header: String,
@@ -111,7 +111,7 @@ pub async fn wait_for_credentials() -> LcuCredentials {
 
 /// 构建信任 LCU 自签名证书的 `reqwest::Client`。
 ///
-/// 使用 native-tls（Windows SChannel）+ `danger_accept_invalid_certs`
+/// 使用 `native-tls`（Windows `SChannel`）+ `danger_accept_invalid_certs`
 /// 绕过证书校验（与 Python willump 行为一致；内网 127.0.0.1 无 MITM 风险）。
 pub fn build_client(creds: &LcuCredentials) -> Result<Client> {
     let client = ClientBuilder::new()
@@ -120,16 +120,23 @@ pub fn build_client(creds: &LcuCredentials) -> Result<Client> {
         .danger_accept_invalid_hostnames(true)
         .timeout(Duration::from_secs(10))
         .default_headers({
-            let mut headers = reqwest::header::HeaderMap::new();
+            let mut headers = HeaderMap::new();
             headers.insert(
-                reqwest::header::AUTHORIZATION,
+                AUTHORIZATION,
                 creds.auth_header.parse().context("auth header 解析失败")?,
             );
             headers.insert(
-                reqwest::header::CONTENT_TYPE,
-                "application/json".parse().unwrap(),
+                CONTENT_TYPE,
+                "application/json"
+                    .parse()
+                    .expect("application/json 是合法的 header 值"),
             );
-            headers.insert(reqwest::header::ACCEPT, "application/json".parse().unwrap());
+            headers.insert(
+                ACCEPT,
+                "application/json"
+                    .parse()
+                    .expect("application/json 是合法的 header 值"),
+            );
             headers
         })
         .build()

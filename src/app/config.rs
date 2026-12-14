@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,10 @@ use tracing::info;
 /// 可持久化的用户配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "用户配置是独立开关的集合，改成 enum 只会增加无意义的映射"
+)]
 pub struct AppConfig {
     /// 自动接受对局（ReadyCheck）
     pub auto_accept_enabled: bool,
@@ -49,13 +54,13 @@ impl Default for AppConfig {
 
 impl AppConfig {
     fn config_path() -> PathBuf {
-        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+        let appdata = env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
         PathBuf::from(appdata).join("lol-lcu").join("config.json")
     }
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        match std::fs::read_to_string(&path) {
+        match fs::read_to_string(&path) {
             Ok(data) => {
                 info!("已加载配置: {}", path.display());
                 serde_json::from_str(&data).unwrap_or_default()
@@ -67,10 +72,10 @@ impl AppConfig {
     pub fn save(&self) {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = fs::create_dir_all(parent);
         }
         if let Ok(data) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(&path, data);
+            let _ = fs::write(&path, data);
         }
     }
 }

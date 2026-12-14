@@ -1,3 +1,5 @@
+//! 聊天相关接口。
+
 use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::{json, Value};
 

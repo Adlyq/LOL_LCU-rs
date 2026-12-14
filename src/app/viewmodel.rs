@@ -1,4 +1,10 @@
+//! UI 只读快照：MainLoop 每次状态变化后发布，UI 线程只按它重绘。
+
 #[derive(Debug, Clone, PartialEq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "HUD1 与 HUD2 的可见性互相独立，逐帧由游戏阶段决定"
+)]
 pub struct ViewModel {
     /// HUD1 (左上角) 是否显示
     pub hud1_visible: bool,

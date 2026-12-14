@@ -1,46 +1,57 @@
 //! Overlay 窗口管理器 (协调者)
+//!
+//! 所有 Win32 窗口都在这里创建并运行消息泵，业务线程只通过
+//! [`OverlaySender::wake_up`] 唤醒本线程重绘。
 
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::mpsc as std_mpsc;
+use std::sync::{mpsc as std_mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use tracing::{info, trace};
 
+use tokio::sync::{mpsc, watch};
+use tracing::{info, trace};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::*;
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_F1;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateWindowExW, DispatchMessageW, GetMessageW, GetSystemMetrics, LoadCursorW,
+    PostMessageW, RegisterClassW, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, GWLP_USERDATA, HC_ACTION, HWND_TOPMOST, IDC_ARROW,
+    KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
+};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::AppEvent;
 use crate::app::viewmodel::ViewModel;
 use crate::win::base::SendHwnd;
-use crate::win::winapi::to_wide;
-
 use crate::win::hud1::{hud_wnd_proc, paint_hud};
 use crate::win::hud2::{bench_wnd_proc, get_bench_container_rect, paint_bench};
 use crate::win::tray::{add_tray_icon, tray_wnd_proc};
+use crate::win::winapi::to_wide;
 
 pub const WM_VM_UPDATED: u32 = WM_USER + 101;
 
-pub struct WndState {
+pub struct WindowState {
     pub vm: ViewModel,
     pub config: SharedConfig,
-    pub event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    pub win_w: i32,
-    pub win_h: i32,
+    pub event_tx: mpsc::Sender<AppEvent>,
+    pub window_width: i32,
+    pub window_height: i32,
 }
 
 #[derive(Clone)]
 pub struct OverlaySender {
-    pub _tx: tokio::sync::mpsc::Sender<AppEvent>,
+    pub _tx: mpsc::Sender<AppEvent>,
     pub hud_hwnd: SendHwnd,
 }
 
 impl OverlaySender {
     /// 主动唤醒 UI 线程执行更新检查与重绘
     pub fn wake_up(&self) {
+        // SAFETY: 句柄属于本进程的 UI 线程窗口，PostMessageW 只投递消息，不解引用指针。
         unsafe {
             let _ = PostMessageW(self.hud_hwnd.0, WM_VM_UPDATED, WPARAM(0), LPARAM(0));
         }
@@ -49,15 +60,16 @@ impl OverlaySender {
 
 pub fn spawn_overlay_thread(
     config: SharedConfig,
-    event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    vm_rx: tokio::sync::watch::Receiver<ViewModel>,
+    event_tx: mpsc::Sender<AppEvent>,
+    vm_rx: watch::Receiver<ViewModel>,
 ) -> OverlaySender {
     let (hwnd_tx, hwnd_rx) = std_mpsc::channel();
     let event_tx_c = event_tx.clone();
 
     info!("启动核心 UI 线程...");
     thread::spawn(move || {
-        overlay_message_loop(config, event_tx_c, vm_rx, hwnd_tx);
+        let mut vm_rx = vm_rx;
+        overlay_message_loop(&config, &event_tx_c, &mut vm_rx, &hwnd_tx);
     });
 
     let hud_hwnd = hwnd_rx.recv().expect("无法获取 Overlay HWND");
@@ -68,38 +80,44 @@ pub fn spawn_overlay_thread(
 }
 
 static UI_HWND: AtomicIsize = AtomicIsize::new(0);
-static KEYBOARD_HOOK: AtomicIsize = AtomicIsize::new(0);
+static HOOK_TX: OnceLock<mpsc::Sender<AppEvent>> = OnceLock::new();
 
 fn overlay_message_loop(
-    config: SharedConfig,
-    event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    mut vm_rx: tokio::sync::watch::Receiver<ViewModel>,
-    hwnd_tx: std_mpsc::Sender<SendHwnd>,
+    config: &SharedConfig,
+    event_tx: &mpsc::Sender<AppEvent>,
+    vm_rx: &mut watch::Receiver<ViewModel>,
+    hwnd_tx: &std_mpsc::Sender<SendHwnd>,
 ) {
-    let hinstance: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap().into() };
+    // SAFETY: GetModuleHandleW(None) 返回本进程模块句柄，不会失败到需要解引用的程度。
+    let hinstance: HINSTANCE =
+        unsafe { GetModuleHandleW(None).expect("无法获取当前模块句柄").into() };
 
     // 注册所有窗口类
+    // SAFETY: 窗口类名与过程指针在消息泵生命周期内保持有效，且只在本线程注册。
     unsafe {
         let hud_class = to_wide("LOL_HUD_CLASS");
-        let mut wc = WNDCLASSW::default();
-        wc.lpfnWndProc = Some(hud_wnd_proc);
-        wc.hInstance = hinstance;
-        wc.lpszClassName = PCWSTR(hud_class.as_ptr());
-        wc.hCursor = LoadCursorW(None, IDC_ARROW).unwrap();
-        RegisterClassW(&wc);
+        let mut window_class = WNDCLASSW {
+            lpfnWndProc: Some(hud_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(hud_class.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).expect("加载默认光标失败"),
+            ..Default::default()
+        };
+        RegisterClassW(&window_class);
 
         let bench_class = to_wide("LOL_BENCH_CLASS");
-        wc.lpfnWndProc = Some(bench_wnd_proc);
-        wc.lpszClassName = PCWSTR(bench_class.as_ptr());
-        RegisterClassW(&wc);
+        window_class.lpfnWndProc = Some(bench_wnd_proc);
+        window_class.lpszClassName = PCWSTR(bench_class.as_ptr());
+        RegisterClassW(&window_class);
 
         let tray_class = to_wide("LOL_TRAY_CLASS");
-        wc.lpfnWndProc = Some(tray_wnd_proc);
-        wc.lpszClassName = PCWSTR(tray_class.as_ptr());
-        RegisterClassW(&wc);
+        window_class.lpfnWndProc = Some(tray_wnd_proc);
+        window_class.lpszClassName = PCWSTR(tray_class.as_ptr());
+        RegisterClassW(&window_class);
     }
 
     // 创建窗口
+    // SAFETY: 类名已在上面注册；窗口只在 UI 线程创建和访问。
     let hud_hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
@@ -115,9 +133,10 @@ fn overlay_message_loop(
             hinstance,
             None,
         )
-        .unwrap()
+        .expect("创建 HUD 窗口失败")
     };
 
+    // SAFETY: 同上，类名已注册，窗口句柄由本线程持有。
     let bench_hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
@@ -133,9 +152,10 @@ fn overlay_message_loop(
             hinstance,
             None,
         )
-        .unwrap()
+        .expect("创建板凳席窗口失败")
     };
 
+    // SAFETY: 同上，托盘窗口只用于接收托盘消息。
     let tray_hwnd = unsafe {
         CreateWindowExW(
             WS_EX_NOACTIVATE,
@@ -151,17 +171,18 @@ fn overlay_message_loop(
             hinstance,
             None,
         )
-        .unwrap()
+        .expect("创建托盘窗口失败")
     };
 
-    let state = Box::into_raw(Box::new(WndState {
+    let state = Box::into_raw(Box::new(WindowState {
         vm: ViewModel::default(),
         config: config.clone(),
         event_tx: event_tx.clone(),
-        win_w: 1,
-        win_h: 1,
+        window_width: 1,
+        window_height: 1,
     }));
 
+    // SAFETY: 指针刚由 Box::into_raw 创建，三个窗口的 USERDATA 指向同一块存活到进程结束的内存。
     unsafe {
         SetWindowLongPtrW(hud_hwnd, GWLP_USERDATA, state as isize);
         SetWindowLongPtrW(bench_hwnd, GWLP_USERDATA, state as isize);
@@ -176,7 +197,7 @@ fn overlay_message_loop(
             .spawn(move || {
                 keyboard_hook_loop(event_tx_hook);
             })
-            .expect("启动监控线程失败");
+            .expect("启动键盘钩子线程失败");
     }
     let _ = hwnd_tx.send(SendHwnd(hud_hwnd));
 
@@ -185,30 +206,31 @@ fn overlay_message_loop(
     let mut needs_paint_hud = false;
     let mut needs_paint_bench = false;
 
-    // 移除 30ms 定时器驱动，改为消息驱动
-    // unsafe { SetTimer(hud_hwnd, 1, 30, None); }
-
-    let mut msg = MSG::default();
-    while unsafe { GetMessageW(&mut msg, None, 0, 0).as_bool() } {
+    let mut message = MSG::default();
+    // SAFETY: GetMessageW 由拥有这些窗口的 UI 线程调用，message 是有效的栈缓冲。
+    while unsafe { GetMessageW(&mut message, None, 0, 0).as_bool() } {
+        // SAFETY: 消息来自本线程创建的窗口，Translate/Dispatch 只处理这些消息。
         unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
 
         // 无论收到什么消息，都尝试检查 ViewModel 更新，确保响应速度
         if vm_rx.has_changed().unwrap_or(false) {
-            let new_vm = vm_rx.borrow_and_update().clone();
-            let s = unsafe { &mut *state };
+            let new_view_model = vm_rx.borrow_and_update().clone();
+            // SAFETY: state 由本线程独占，Box 存活到进程结束。
+            let state = unsafe { &mut *state };
 
             #[cfg(debug_assertions)]
             let start = Instant::now();
 
             // 可见性联动
-            if s.vm.hud1_visible != new_vm.hud1_visible {
+            if state.vm.hud1_visible != new_view_model.hud1_visible {
+                // SAFETY: hud_hwnd 是本线程创建的 HUD 窗口。
                 unsafe {
                     let _ = ShowWindow(
                         hud_hwnd,
-                        if new_vm.hud1_visible {
+                        if new_view_model.hud1_visible {
                             SW_SHOWNOACTIVATE
                         } else {
                             SW_HIDE
@@ -216,11 +238,12 @@ fn overlay_message_loop(
                     );
                 }
             }
-            if s.vm.hud2_visible != new_vm.hud2_visible {
+            if state.vm.hud2_visible != new_view_model.hud2_visible {
+                // SAFETY: bench_hwnd 是本线程创建的板凳席窗口。
                 unsafe {
                     let _ = ShowWindow(
                         bench_hwnd,
-                        if new_vm.hud2_visible {
+                        if new_view_model.hud2_visible {
                             SW_SHOWNOACTIVATE
                         } else {
                             SW_HIDE
@@ -230,16 +253,18 @@ fn overlay_message_loop(
             }
 
             // 内容变更检查
-            if s.vm.hud1_lines != new_vm.hud1_lines || s.vm.hud1_title != new_vm.hud1_title {
+            if state.vm.hud1_lines != new_view_model.hud1_lines
+                || state.vm.hud1_title != new_view_model.hud1_title
+            {
                 needs_paint_hud = true;
             }
-            if s.vm.hud2_selected_slot != new_vm.hud2_selected_slot {
+            if state.vm.hud2_selected_slot != new_view_model.hud2_selected_slot {
                 needs_paint_bench = true;
                 #[cfg(debug_assertions)]
                 tracing::info!("Overlay: 检测到 HUD2 槽位变更, 标记重绘");
             }
 
-            s.vm = new_vm;
+            state.vm = new_view_model;
             force_sync = true;
 
             #[cfg(debug_assertions)]
@@ -249,38 +274,40 @@ fn overlay_message_loop(
         // 窗口对齐逻辑 (频率限制，但 force_sync 时立即执行)
         if force_sync || Instant::now().duration_since(last_sync) >= Duration::from_millis(150) {
             last_sync = Instant::now();
-            let s = unsafe { &mut *state };
+            // SAFETY: 同前，state 由本线程独占。
+            let state = unsafe { &mut *state };
 
-            if s.vm.lcu_rect.width > 0 {
-                let nw = s.vm.lcu_rect.width;
-                let nh = s.vm.lcu_rect.height;
+            if state.vm.lcu_rect.width > 0 {
+                let width = state.vm.lcu_rect.width;
+                let height = state.vm.lcu_rect.height;
 
-                if nw != s.win_w || nh != s.win_h || force_sync {
-                    s.win_w = nw;
-                    s.win_h = nh;
+                if width != state.window_width || height != state.window_height || force_sync {
+                    state.window_width = width;
+                    state.window_height = height;
                     needs_paint_hud = true;
                     needs_paint_bench = true;
 
-                    let r = windows::Win32::Foundation::RECT {
-                        left: s.vm.lcu_rect.x,
-                        top: s.vm.lcu_rect.y,
-                        right: s.vm.lcu_rect.x + nw,
-                        bottom: s.vm.lcu_rect.y + nh,
+                    let lcu_rect = RECT {
+                        left: state.vm.lcu_rect.x,
+                        top: state.vm.lcu_rect.y,
+                        right: state.vm.lcu_rect.x + width,
+                        bottom: state.vm.lcu_rect.y + height,
                     };
-                    if s.vm.hud2_visible {
-                        let bench_r = get_bench_container_rect(nw, nh);
-                        let bx = r.left + bench_r.x.round() as i32;
-                        let by = r.top + bench_r.y.round() as i32;
-                        let bw = bench_r.w.round() as i32;
-                        let bh = bench_r.h.round() as i32;
+                    if state.vm.hud2_visible {
+                        let bench_rect = get_bench_container_rect(width, height);
+                        let bench_x = lcu_rect.left + bench_rect.x.round() as i32;
+                        let bench_y = lcu_rect.top + bench_rect.y.round() as i32;
+                        let bench_width = bench_rect.width.round() as i32;
+                        let bench_height = bench_rect.height.round() as i32;
+                        // SAFETY: bench_hwnd 是本线程创建的窗口，坐标来自当前 LCU 窗口矩形。
                         unsafe {
                             let _ = SetWindowPos(
                                 bench_hwnd,
                                 HWND_TOPMOST,
-                                bx,
-                                by,
-                                bw,
-                                bh,
+                                bench_x,
+                                bench_y,
+                                bench_width,
+                                bench_height,
                                 SWP_NOACTIVATE,
                             );
                         }
@@ -291,16 +318,20 @@ fn overlay_message_loop(
         }
 
         // 执行重绘 (在此处执行可确保在一次消息处理循环内完成从“收到变更”到“呈现”的全过程)
+        // SAFETY: state 由本线程独占，Box 存活到进程结束。
         if needs_paint_hud && unsafe { (*state).vm.hud1_visible } {
+            // SAFETY: hud_hwnd 有效，state 由本线程独占。
             unsafe {
                 paint_hud(hud_hwnd, &*state);
             }
             needs_paint_hud = false;
         }
+        // SAFETY: 同上，state 由本线程独占。
         if needs_paint_bench && unsafe { (*state).vm.hud2_visible } {
             #[cfg(debug_assertions)]
             let paint_start = Instant::now();
 
+            // SAFETY: bench_hwnd 有效，state 由本线程独占。
             unsafe {
                 paint_bench(bench_hwnd, &*state);
             }
@@ -312,20 +343,18 @@ fn overlay_message_loop(
     }
 }
 
-static mut HOOK_TX: Option<tokio::sync::mpsc::Sender<AppEvent>> = None;
-
-fn keyboard_hook_loop(event_tx: tokio::sync::mpsc::Sender<AppEvent>) {
+fn keyboard_hook_loop(event_tx: mpsc::Sender<AppEvent>) {
+    // SAFETY: 钩子过程是无捕获函数指针，事件发送器在 OnceLock 中存活到进程结束。
     unsafe {
-        let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
-        let hook =
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0).unwrap();
-        KEYBOARD_HOOK.store(hook.0 as isize, Ordering::SeqCst);
-        HOOK_TX = Some(event_tx);
+        let hinstance: HINSTANCE = GetModuleHandleW(None).expect("无法获取当前模块句柄").into();
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0)
+            .expect("安装键盘钩子失败");
+        let _ = HOOK_TX.set(event_tx);
 
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
         let _ = UnhookWindowsHookEx(hook);
     }
@@ -336,13 +365,16 @@ unsafe extern "system" fn low_level_keyboard_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code == HC_ACTION as i32 && wparam.0 as u32 == WM_KEYDOWN {
-        let kbd = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-        if kbd.vkCode == VK_F1.0 as u32 {
-            if let Some(ref tx) = HOOK_TX {
-                let _ = tx.try_send(AppEvent::HotKeyF1);
+    // SAFETY: 钩子回调由系统在安装线程上调用，lparam 指向有效的 KBDLLHOOKSTRUCT。
+    unsafe {
+        if code == HC_ACTION as i32 && wparam.0 as u32 == WM_KEYDOWN {
+            let keyboard = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+            if keyboard.vkCode == VK_F1.0 as u32 {
+                if let Some(sender) = HOOK_TX.get() {
+                    let _ = sender.try_send(AppEvent::HotKeyF1);
+                }
             }
         }
+        CallNextHookEx(None, code, wparam, lparam)
     }
-    CallNextHookEx(None, code, wparam, lparam)
 }
