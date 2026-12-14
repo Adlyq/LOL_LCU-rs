@@ -49,13 +49,13 @@ pub async fn window_position_monitor_loop(
         }
 
         if let Some(target) = winapi::find_lcu_window() {
-            if let Some(r) = winapi::get_window_rect(target) {
+            if let Some(window_rect) = winapi::get_window_rect(target) {
                 // 仅发送位置更新事件，驱动 ViewModel 变更
                 let _ = event_tx.try_send(AppEvent::WindowRectUpdated {
-                    x: r.left,
-                    y: r.top,
-                    width: r.right - r.left,
-                    height: r.bottom - r.top,
+                    x: window_rect.left,
+                    y: window_rect.top,
+                    width: window_rect.right - window_rect.left,
+                    height: window_rect.bottom - window_rect.top,
                     zoom_scale: 1.0, // 坐标同步不关心缩放修复
                 });
             }
@@ -94,8 +94,8 @@ pub async fn memory_monitor_loop(api: LcuClient, config: SharedConfig, token: Ca
             continue;
         }
 
-        if let Some(t) = last_reload {
-            if t.elapsed().as_secs() < COOLDOWN_SECS {
+        if let Some(last_reload_at) = last_reload {
+            if last_reload_at.elapsed().as_secs() < COOLDOWN_SECS {
                 continue;
             }
         }

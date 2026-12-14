@@ -63,7 +63,7 @@ impl ScoutService {
                 .await;
 
             // 2. Prophet 评分分析
-            let mut set = JoinSet::new();
+            let mut join_set = JoinSet::new();
 
             let teams = [
                 (my_team, ScoutTarget::MyTeam),
@@ -71,19 +71,19 @@ impl ScoutService {
             ];
             for (team, target) in teams {
                 for (puuid, name) in team {
-                    let api_c = api.clone();
-                    let t_c = token.clone();
-                    set.spawn(async move {
-                        if t_c.is_cancelled() {
+                    let api_clone = api.clone();
+                    let token_clone = token.clone();
+                    join_set.spawn(async move {
+                        if token_clone.is_cancelled() {
                             return None;
                         }
-                        let content = Self::scout_player(&api_c, &puuid, &name).await;
+                        let content = Self::scout_player(&api_clone, &puuid, &name).await;
                         Some((puuid, content, target))
                     });
                 }
             }
 
-            while let Some(Ok(res)) = set.join_next().await {
+            while let Some(Ok(res)) = join_set.join_next().await {
                 if token.is_cancelled() {
                     break;
                 }
@@ -125,16 +125,16 @@ impl ScoutService {
 
         // 2. 并发获取每场比赛的详细数据 (用于计算伤害占比等)
         let mut detailed_matches = Vec::new();
-        let mut set = JoinSet::new();
+        let mut join_set = JoinSet::new();
 
         for m in matches {
             if let Some(game_id) = m.get("gameId").and_then(|v| v.as_i64()) {
-                let api_c = api.clone();
-                set.spawn(async move { api_c.get_game(game_id).await });
+                let api_clone = api.clone();
+                join_set.spawn(async move { api_clone.get_game(game_id).await });
             }
         }
 
-        while let Some(Ok(res)) = set.join_next().await {
+        while let Some(Ok(res)) = join_set.join_next().await {
             if let Ok(game_val) = res {
                 detailed_matches.push(game_val);
             }

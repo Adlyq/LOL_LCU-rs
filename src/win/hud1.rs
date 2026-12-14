@@ -117,11 +117,11 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         let x = 10;
 
         // 渲染标题
-        if !state.vm.hud1_title.is_empty() {
+        if !state.view_model.hud1_title.is_empty() {
             let old_font = SelectObject(memory_dc, font);
             draw_optimized_stroked_text(
                 memory_dc,
-                &state.vm.hud1_title,
+                &state.view_model.hud1_title,
                 x,
                 y,
                 base::rgb(0, 255, 0),
@@ -131,7 +131,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         }
 
         // 渲染列表内容
-        for line in &state.vm.hud1_lines {
+        for line in &state.view_model.hud1_lines {
             let color = if line.contains("通天代") {
                 base::rgb(255, 215, 0)
             } else if line.contains("小代") {

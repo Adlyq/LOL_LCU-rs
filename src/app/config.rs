@@ -54,8 +54,8 @@ impl Default for AppConfig {
 
 impl AppConfig {
     fn config_path() -> PathBuf {
-        let appdata = env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(appdata).join("lol-lcu").join("config.json")
+        let app_data = env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(app_data).join("lol-lcu").join("config.json")
     }
 
     pub fn load() -> Self {

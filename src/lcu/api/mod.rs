@@ -59,10 +59,10 @@ pub struct LcuClient {
 
 impl LcuClient {
     /// 根据凭据构建客户端。
-    pub fn new(creds: &LcuCredentials, http_client: Client) -> Self {
+    pub fn new(credentials: &LcuCredentials, http_client: Client) -> Self {
         Self {
             client: http_client,
-            base_url: format!("https://127.0.0.1:{}", creds.port),
+            base_url: format!("https://127.0.0.1:{}", credentials.port),
             // 限制资产并发请求为 8
             asset_semaphore: Arc::new(Semaphore::new(8)),
         }

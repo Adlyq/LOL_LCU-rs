@@ -147,7 +147,7 @@ pub fn get_slot_rect(
 }
 
 fn hit_slot(px: f64, py: f64, state: &WindowState) -> Option<usize> {
-    if !state.vm.hud2_visible {
+    if !state.view_model.hud2_visible {
         return None;
     }
     // 使用 LCU 实际尺寸计算参考容器
@@ -234,7 +234,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
         ptr::write_bytes(bits, 0, (hud_width * hud_height * 4) as usize);
         let pixels = slice::from_raw_parts_mut(bits as *mut u32, (hud_width * hud_height) as usize);
 
-        if state.vm.hud2_visible {
+        if state.view_model.hud2_visible {
             // 在 HUD2 内部绘图时，容器相对于自身的坐标应为 (0,0)
             let full_container = get_bench_container_rect(lcu_width, lcu_height);
             let local_container = FloatRect {
@@ -284,7 +284,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
                     height: full_slot_rect.height,
                 };
 
-                if state.vm.hud2_selected_slot == Some(index) {
+                if state.view_model.hud2_selected_slot == Some(index) {
                     fill_rect_alpha(
                         pixels,
                         hud_width,

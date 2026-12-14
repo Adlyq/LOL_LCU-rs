@@ -113,16 +113,16 @@ async fn main() {
 
     // ── 初始化核心事件总线 ──────────────────────────────────────────
     let (event_tx, event_rx) = mpsc::channel::<AppEvent>(1024);
-    let (vm_tx, vm_rx) = watch::channel(ViewModel::default());
+    let (view_model_tx, view_model_rx) = watch::channel(ViewModel::default());
 
-    // 启动 UI 线程 (传入 vm_rx 和 event_tx)
-    let overlay_tx = overlay::spawn_overlay_thread(config.clone(), event_tx.clone(), vm_rx);
+    // 启动 UI 线程 (传入 view_model_rx 和 event_tx)
+    let overlay_tx = overlay::spawn_overlay_thread(config.clone(), event_tx.clone(), view_model_rx);
 
     // 启动主逻辑循环
     let mut main_loop = MainLoop::new(
         event_tx.clone(),
         event_rx,
-        vm_tx,
+        view_model_tx,
         overlay_tx.clone(),
         state.clone(),
         config.clone(),
@@ -134,11 +134,11 @@ async fn main() {
 
     // 启动 Tick 服务
     {
-        let event_tx_c = event_tx.clone();
+        let tick_event_sender = event_tx.clone();
         tokio::spawn(async move {
             loop {
                 sleep(Duration::from_secs(1)).await;
-                if event_tx_c.send(AppEvent::Tick).await.is_err() {
+                if tick_event_sender.send(AppEvent::Tick).await.is_err() {
                     break;
                 }
             }
@@ -152,14 +152,14 @@ async fn main() {
 async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
     loop {
         debug!("开始探测 LCU 进程...");
-        let creds = connection::wait_for_credentials().await;
+        let credentials = connection::wait_for_credentials().await;
         info!(
             "发现 LCU 进程: Port={}, Token=***{}",
-            creds.port,
-            &creds.auth_token[creds.auth_token.len() - 4..]
+            credentials.port,
+            &credentials.auth_token[credentials.auth_token.len() - 4..]
         );
 
-        let http_client = match connection::build_client(&creds) {
+        let http_client = match connection::build_client(&credentials) {
             Ok(client) => client,
             Err(error) => {
                 error!("构建 HTTP 客户端失败: {error}");
@@ -168,8 +168,8 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
             }
         };
 
-        let api = LcuClient::new(&creds, http_client);
-        let ws_handle = match websocket::spawn_ws_loop(&creds).await {
+        let api = LcuClient::new(&credentials, http_client);
+        let ws_handle = match websocket::spawn_ws_loop(&credentials).await {
             Ok(handle) => handle,
             Err(error) => {
                 error!("WebSocket 连接失败: {error}");
@@ -184,11 +184,15 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
 
         // WebSocket 事件转发任务
         let mut ws_receiver = ws_handle.subscribe();
-        let event_tx_ws = event_tx.clone();
+        let websocket_event_sender = event_tx.clone();
         let ws_task = tokio::spawn(async move {
             debug!("WebSocket 转发任务已启动");
             while let Ok(event) = ws_receiver.recv().await {
-                if event_tx_ws.send(AppEvent::LcuEvent(event)).await.is_err() {
+                if websocket_event_sender
+                    .send(AppEvent::LcuEvent(event))
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }

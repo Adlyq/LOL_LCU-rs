@@ -82,27 +82,27 @@ async fn fetch_all_player_game_histories(
     players: &[(String, String)],
     count: usize,
 ) -> HashMap<String, HashMap<i64, bool>> {
-    let mut set = JoinSet::new();
+    let mut join_set = JoinSet::new();
 
     for (puuid, _) in players {
-        let api_c = api.clone();
-        let puuid_c = puuid.clone();
-        set.spawn(async move {
-            let res = fetch_player_game_id_win_map(&api_c, &puuid_c, count).await;
-            (puuid_c, res)
+        let api_clone = api.clone();
+        let puuid_clone = puuid.clone();
+        join_set.spawn(async move {
+            let history = fetch_player_game_id_win_map(&api_clone, &puuid_clone, count).await;
+            (puuid_clone, history)
         });
     }
 
     let mut result = HashMap::new();
-    while let Some(Ok((puuid, map_res))) = set.join_next().await {
-        match map_res {
-            Ok(map) => {
+    while let Some(Ok((puuid, history_result))) = join_set.join_next().await {
+        match history_result {
+            Ok(histories) => {
                 debug!(
                     "PUUID={} 战绩拉取完成，共 {} 场",
                     &puuid[..8.min(puuid.len())],
-                    map.len()
+                    histories.len()
                 );
-                result.insert(puuid, map);
+                result.insert(puuid, histories);
             }
             Err(e) => {
                 warn!("PUUID={} 战绩拉取失败: {e}", &puuid[..8.min(puuid.len())]);
@@ -119,10 +119,10 @@ async fn fetch_player_game_id_win_map(
     puuid: &str,
     count: usize,
 ) -> Result<HashMap<i64, bool>, LcuApiError> {
-    let raw = api.get_match_history(puuid, count).await?;
+    let raw_response = api.get_match_history(puuid, count).await?;
 
     // 兼容多种 LCU 响应格式
-    let games = raw
+    let games = raw_response
         .get("games")
         .and_then(|v| {
             if v.is_array() {
@@ -145,7 +145,7 @@ async fn fetch_player_game_id_win_map(
                 .get("participants")
                 .and_then(|v| v.as_array())
                 .and_then(|arr| arr.first())
-                .and_then(|p| p.get("stats"))
+                .and_then(|player| player.get("stats"))
                 .and_then(|s| s.get("win"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
@@ -194,32 +194,32 @@ fn calc_inferred_premade(
     }
 
     // 2. 使用并查集进行分组
-    let mut parent: Vec<usize> = (0..team.len()).collect();
-    fn find(p: &mut Vec<usize>, i: usize) -> usize {
-        if p[i] == i {
-            i
+    let mut parents: Vec<usize> = (0..team.len()).collect();
+    fn find(parents: &mut [usize], index: usize) -> usize {
+        if parents[index] == index {
+            index
         } else {
-            let root = find(p, p[i]);
-            p[i] = root;
+            let root = find(parents, parents[index]);
+            parents[index] = root;
             root
         }
     }
-    fn union(p: &mut Vec<usize>, i: usize, j: usize) {
-        let root_i = find(p, i);
-        let root_j = find(p, j);
-        if root_i != root_j {
-            p[root_i] = root_j;
+    fn union(parents: &mut [usize], left: usize, right: usize) {
+        let left_root = find(parents, left);
+        let right_root = find(parents, right);
+        if left_root != right_root {
+            parents[left_root] = right_root;
         }
     }
 
-    for (i, j, _) in &edges {
-        union(&mut parent, *i, *j);
+    for (left, right, _) in &edges {
+        union(&mut parents, *left, *right);
     }
 
     // 3. 聚合结果
     let mut groups_map: HashMap<usize, (Vec<String>, usize)> = HashMap::new();
-    for (i, (_, name)) in team.iter().enumerate() {
-        let root = find(&mut parent, i);
+    for (index, (_, name)) in team.iter().enumerate() {
+        let root = find(&mut parents, index);
         let entry = groups_map.entry(root).or_insert((vec![], 0));
         entry.0.push(name.clone());
     }
@@ -234,9 +234,9 @@ fn calc_inferred_premade(
         // 查找属于该组的所有边，取最小值（由于并查集保证了连通性，这里简单处理）
         let mut min_times = 999;
         let mut found_edge = false;
-        for (i, _j, c) in &edges {
-            if find(&mut parent, *i) == root {
-                min_times = min_times.min(*c);
+        for (left, _, common_games) in &edges {
+            if find(&mut parents, *left) == root {
+                min_times = min_times.min(*common_games);
                 found_edge = true;
             }
         }
@@ -257,14 +257,17 @@ fn calc_inferred_premade(
 }
 
 /// 计算两个玩家共同出现在同一场对局且胜负一致的次数。
-fn count_common_games(a: Option<&HashMap<i64, bool>>, b: Option<&HashMap<i64, bool>>) -> usize {
-    let (Some(map_a), Some(map_b)) = (a, b) else {
+fn count_common_games(
+    left: Option<&HashMap<i64, bool>>,
+    right: Option<&HashMap<i64, bool>>,
+) -> usize {
+    let (Some(left_games), Some(right_games)) = (left, right) else {
         return 0;
     };
     let mut count = 0;
-    for (game_id, win_a) in map_a {
-        if let Some(win_b) = map_b.get(game_id) {
-            if win_a == win_b {
+    for (game_id, left_win) in left_games {
+        if let Some(right_win) = right_games.get(game_id) {
+            if left_win == right_win {
                 count += 1;
             }
         }
@@ -280,15 +283,16 @@ pub fn extract_teams_from_session(session: &Value) -> TeamSnapshot {
         let mut result = Vec::new();
 
         if let Some(arr) = players_val {
-            for p in arr {
+            for player in arr {
                 // LeagueAkari 实践：优先使用 puuid，若无则使用 summonerId 作为唯一标识
-                let puuid_raw = p
+                let puuid_raw = player
                     .get("puuid")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_owned())
                     .or_else(|| {
-                        p.get("summonerId")
+                        player
+                            .get("summonerId")
                             .and_then(|v| v.as_i64())
                             .map(|id| id.to_string())
                     });
@@ -297,35 +301,35 @@ pub fn extract_teams_from_session(session: &Value) -> TeamSnapshot {
                     continue;
                 };
 
-                let game_name = p
+                let game_name = player
                     .get("gameName")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
-                let tag_line = p
+                let tag_line = player
                     .get("tagLine")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
-                let display_name = p
+                let display_name = player
                     .get("displayName")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
-                let summoner_name = p
+                let summoner_name = player
                     .get("summonerName")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
 
                 // 优先级：GameName#Tag > DisplayName > SummonerName
                 // 在 Anonymous 模式下，DisplayName 可能是 "Summoner 1"，但 PUUID 依然是真实的
-                let name = if let Some(gn) = game_name {
-                    if let Some(tl) = tag_line {
-                        format!("{}#{}", gn, tl)
+                let name = if let Some(game_name) = game_name {
+                    if let Some(tag_line) = tag_line {
+                        format!("{}#{}", game_name, tag_line)
                     } else {
-                        gn.to_owned()
+                        game_name.to_owned()
                     }
-                } else if let Some(dn) = display_name {
-                    dn.to_owned()
-                } else if let Some(sn) = summoner_name {
-                    sn.to_owned()
+                } else if let Some(display_name) = display_name {
+                    display_name.to_owned()
+                } else if let Some(summoner_name) = summoner_name {
+                    summoner_name.to_owned()
                 } else {
                     "召唤师".to_owned()
                 };
@@ -348,14 +352,14 @@ pub fn extract_teams_from_session(session: &Value) -> TeamSnapshot {
         .get("myTeam")
         .and_then(|v| v.as_array())
         .and_then(|a| a.first())
-        .and_then(|p| p.get("team"))
+        .and_then(|player| player.get("team"))
         .and_then(|v| v.as_u64())
         .map(|v| v as u32);
     let their_side = session
         .get("theirTeam")
         .and_then(|v| v.as_array())
         .and_then(|a| a.first())
-        .and_then(|p| p.get("team"))
+        .and_then(|player| player.get("team"))
         .and_then(|v| v.as_u64())
         .map(|v| v as u32);
     TeamSnapshot {
@@ -380,14 +384,15 @@ pub fn extract_teams_from_gameflow_session(
         let mut result = Vec::new();
 
         if let Some(arr) = players_val {
-            for p in arr {
-                let puuid_raw = p
+            for player in arr {
+                let puuid_raw = player
                     .get("puuid")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_owned())
                     .or_else(|| {
-                        p.get("summonerId")
+                        player
+                            .get("summonerId")
                             .and_then(|v| v.as_i64())
                             .map(|id| id.to_string())
                     });
@@ -397,33 +402,36 @@ pub fn extract_teams_from_gameflow_session(
                 };
 
                 // 优先顺序：GameName#Tag > DisplayName > "召唤师"
-                let game_name = p
+                let game_name = player
                     .get("gameName")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
-                let tag_line = p
+                let tag_line = player
                     .get("tagLine")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
-                let display_name = p
+                let display_name = player
                     .get("displayName")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty());
 
-                let name = if let Some(gn) = game_name {
-                    if let Some(tl) = tag_line {
-                        format!("{}#{}", gn, tl)
+                let name = if let Some(game_name) = game_name {
+                    if let Some(tag_line) = tag_line {
+                        format!("{}#{}", game_name, tag_line)
                     } else {
-                        gn.to_owned()
+                        game_name.to_owned()
                     }
-                } else if let Some(dn) = display_name {
-                    dn.to_owned()
+                } else if let Some(display_name) = display_name {
+                    display_name.to_owned()
                 } else {
                     "召唤师".to_owned()
                 };
 
                 // 附加英雄名称标签
-                let champ_id = p.get("championId").and_then(|v| v.as_i64()).unwrap_or(0);
+                let champ_id = player
+                    .get("championId")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 let label = if champ_id != 0 {
                     if let Some(cname) = id_name_map.get(&champ_id) {
                         if name == "召唤师" || name.starts_with("Summoner ") {
@@ -447,23 +455,29 @@ pub fn extract_teams_from_gameflow_session(
         result
     };
 
-    let mut t1 = extract_team("teamOne");
-    let mut t2 = extract_team("teamTwo");
+    let mut team_one = extract_team("teamOne");
+    let mut team_two = extract_team("teamTwo");
 
     // --- 补偿逻辑 (LeagueAkari 实践) ---
 
     // 1. 补全 localPlayer：LCU 的 teamOne/teamTwo 在某些特定时刻（如刚进入游戏）会漏掉自己
-    if let Some(lp) = game_data.get("localPlayer") {
-        let lp_puuid = lp
+    if let Some(local_player) = game_data.get("localPlayer") {
+        let lp_puuid = local_player
             .get("puuid")
             .and_then(|v| v.as_str())
             .map(|s| s.to_owned());
-        if let Some(p_id) = lp_puuid {
-            if !t1.iter().any(|player| player.puuid == p_id)
-                && !t2.iter().any(|player| player.puuid == p_id)
+        if let Some(player_id) = lp_puuid {
+            if !team_one.iter().any(|player| player.puuid == player_id)
+                && !team_two.iter().any(|player| player.puuid == player_id)
             {
-                let team_id = lp.get("teamId").and_then(|v| v.as_i64()).unwrap_or(0);
-                let champ_id = lp.get("championId").and_then(|v| v.as_i64()).unwrap_or(0);
+                let team_id = local_player
+                    .get("teamId")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let champ_id = local_player
+                    .get("championId")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 let champ_name = id_name_map
                     .get(&champ_id)
                     .cloned()
@@ -471,13 +485,13 @@ pub fn extract_teams_from_gameflow_session(
 
                 // 根据 teamId 分配 (100: TeamOne/Blue, 200: TeamTwo/Red)
                 if team_id == 100 {
-                    t1.push(PlayerInfo {
-                        puuid: p_id,
+                    team_one.push(PlayerInfo {
+                        puuid: player_id,
                         display_name: champ_name,
                     });
                 } else {
-                    t2.push(PlayerInfo {
-                        puuid: p_id,
+                    team_two.push(PlayerInfo {
+                        puuid: player_id,
                         display_name: champ_name,
                     });
                 }
@@ -487,32 +501,35 @@ pub fn extract_teams_from_gameflow_session(
 
     // 2. 深度补偿：遍历全局 participants 列表 (LCU 某些模式下 teamOne/Two 会失效)
     if let Some(all_participants) = game_data.get("participants").and_then(|v| v.as_array()) {
-        for p in all_participants {
-            let puuid = p
+        for player in all_participants {
+            let puuid = player
                 .get("puuid")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_owned());
-            let Some(p_id) = puuid else { continue };
+            let Some(player_id) = puuid else { continue };
 
-            // 如果该玩家既不在 t1 也不在 t2
-            if !t1.iter().any(|player| player.puuid == p_id)
-                && !t2.iter().any(|player| player.puuid == p_id)
+            // 如果该玩家既不在 team_one 也不在 team_two
+            if !team_one.iter().any(|player| player.puuid == player_id)
+                && !team_two.iter().any(|player| player.puuid == player_id)
             {
-                let team_id = p.get("teamId").and_then(|v| v.as_i64()).unwrap_or(0);
-                let champ_id = p.get("championId").and_then(|v| v.as_i64()).unwrap_or(0);
+                let team_id = player.get("teamId").and_then(|v| v.as_i64()).unwrap_or(0);
+                let champ_id = player
+                    .get("championId")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 let champ_name = id_name_map
                     .get(&champ_id)
                     .cloned()
                     .unwrap_or_else(|| "未知召唤师".into());
 
                 if team_id == 100 {
-                    t1.push(PlayerInfo {
-                        puuid: p_id,
+                    team_one.push(PlayerInfo {
+                        puuid: player_id,
                         display_name: champ_name,
                     });
                 } else if team_id == 200 {
-                    t2.push(PlayerInfo {
-                        puuid: p_id,
+                    team_two.push(PlayerInfo {
+                        puuid: player_id,
                         display_name: champ_name,
                     });
                 }
@@ -521,25 +538,25 @@ pub fn extract_teams_from_gameflow_session(
     }
 
     // 3. 检查人数并尝试从 session 根节点进一步补偿（针对 ARAM 或特殊模式）
-    if t1.is_empty() && t2.is_empty() {
+    if team_one.is_empty() && team_two.is_empty() {
         // 如果 teamOne/Two 都拿不到，可能是数据结构在 session 根部
-        t1 = extract_team("myTeam");
-        t2 = extract_team("theirTeam");
+        team_one = extract_team("myTeam");
+        team_two = extract_team("theirTeam");
     }
 
     // 确定哪边是我方
-    let my_in_t1 = t1.iter().any(|player| player.puuid == my_puuid);
+    let my_in_t1 = team_one.iter().any(|player| player.puuid == my_puuid);
     if my_in_t1 {
         TeamSnapshot {
-            my_team: t1,
-            their_team: t2,
+            my_team: team_one,
+            their_team: team_two,
             my_side: Some(100),
             their_side: Some(200),
         }
     } else {
         TeamSnapshot {
-            my_team: t2,
-            their_team: t1,
+            my_team: team_two,
+            their_team: team_one,
             my_side: Some(200),
             their_side: Some(100),
         }
@@ -566,7 +583,7 @@ pub fn format_premade_message(
         }
         // 这里的头不再包含蓝红队字样，因为已经提到总标题了
         let head = t.team_name.clone();
-        let g_strs: Vec<String> = t
+        let group_labels: Vec<String> = t
             .groups
             .iter()
             .map(|g| {
@@ -578,7 +595,7 @@ pub fn format_premade_message(
                 )
             })
             .collect();
-        Some(format!("{}：\n{}", head, g_strs.join("\n")))
+        Some(format!("{}：\n{}", head, group_labels.join("\n")))
     };
 
     // 标题始终带上我方的阵营标识

@@ -32,7 +32,7 @@ use crate::win::{hud1, hud2, tray, winapi};
 pub const WM_VM_UPDATED: u32 = WM_USER + 101;
 
 pub struct WindowState {
-    pub vm: ViewModel,
+    pub view_model: ViewModel,
     pub config: SharedConfig,
     pub event_tx: mpsc::Sender<AppEvent>,
     pub window_width: i32,
@@ -58,15 +58,15 @@ impl OverlaySender {
 pub fn spawn_overlay_thread(
     config: SharedConfig,
     event_tx: mpsc::Sender<AppEvent>,
-    vm_rx: watch::Receiver<ViewModel>,
+    view_model_rx: watch::Receiver<ViewModel>,
 ) -> OverlaySender {
     let (hwnd_tx, hwnd_rx) = std_mpsc::channel();
-    let event_tx_c = event_tx.clone();
+    let overlay_event_sender = event_tx.clone();
 
     info!("启动核心 UI 线程...");
     thread::spawn(move || {
-        let mut vm_rx = vm_rx;
-        overlay_message_loop(&config, &event_tx_c, &mut vm_rx, &hwnd_tx);
+        let mut view_model_rx = view_model_rx;
+        overlay_message_loop(&config, &overlay_event_sender, &mut view_model_rx, &hwnd_tx);
     });
 
     let hud_hwnd = hwnd_rx.recv().expect("无法获取 Overlay HWND");
@@ -82,7 +82,7 @@ static HOOK_TX: OnceLock<mpsc::Sender<AppEvent>> = OnceLock::new();
 fn overlay_message_loop(
     config: &SharedConfig,
     event_tx: &mpsc::Sender<AppEvent>,
-    vm_rx: &mut watch::Receiver<ViewModel>,
+    view_model_rx: &mut watch::Receiver<ViewModel>,
     hwnd_tx: &std_mpsc::Sender<SendHwnd>,
 ) {
     // SAFETY: GetModuleHandleW(None) 返回本进程模块句柄，不会失败到需要解引用的程度。
@@ -172,7 +172,7 @@ fn overlay_message_loop(
     };
 
     let state = Box::into_raw(Box::new(WindowState {
-        vm: ViewModel::default(),
+        view_model: ViewModel::default(),
         config: config.clone(),
         event_tx: event_tx.clone(),
         window_width: 1,
@@ -213,8 +213,8 @@ fn overlay_message_loop(
         }
 
         // 无论收到什么消息，都尝试检查 ViewModel 更新，确保响应速度
-        if vm_rx.has_changed().unwrap_or(false) {
-            let new_view_model = vm_rx.borrow_and_update().clone();
+        if view_model_rx.has_changed().unwrap_or(false) {
+            let new_view_model = view_model_rx.borrow_and_update().clone();
             // SAFETY: state 由本线程独占，Box 存活到进程结束。
             let state = unsafe { &mut *state };
 
@@ -222,7 +222,7 @@ fn overlay_message_loop(
             let start = Instant::now();
 
             // 可见性联动
-            if state.vm.hud1_visible != new_view_model.hud1_visible {
+            if state.view_model.hud1_visible != new_view_model.hud1_visible {
                 // SAFETY: hud_hwnd 是本线程创建的 HUD 窗口。
                 unsafe {
                     let _ = ShowWindow(
@@ -235,7 +235,7 @@ fn overlay_message_loop(
                     );
                 }
             }
-            if state.vm.hud2_visible != new_view_model.hud2_visible {
+            if state.view_model.hud2_visible != new_view_model.hud2_visible {
                 // SAFETY: bench_hwnd 是本线程创建的板凳席窗口。
                 unsafe {
                     let _ = ShowWindow(
@@ -250,18 +250,18 @@ fn overlay_message_loop(
             }
 
             // 内容变更检查
-            if state.vm.hud1_lines != new_view_model.hud1_lines
-                || state.vm.hud1_title != new_view_model.hud1_title
+            if state.view_model.hud1_lines != new_view_model.hud1_lines
+                || state.view_model.hud1_title != new_view_model.hud1_title
             {
                 needs_paint_hud = true;
             }
-            if state.vm.hud2_selected_slot != new_view_model.hud2_selected_slot {
+            if state.view_model.hud2_selected_slot != new_view_model.hud2_selected_slot {
                 needs_paint_bench = true;
                 #[cfg(debug_assertions)]
                 tracing::info!("Overlay: 检测到 HUD2 槽位变更, 标记重绘");
             }
 
-            state.vm = new_view_model;
+            state.view_model = new_view_model;
             force_sync = true;
 
             #[cfg(debug_assertions)]
@@ -274,9 +274,9 @@ fn overlay_message_loop(
             // SAFETY: 同前，state 由本线程独占。
             let state = unsafe { &mut *state };
 
-            if state.vm.lcu_rect.width > 0 {
-                let width = state.vm.lcu_rect.width;
-                let height = state.vm.lcu_rect.height;
+            if state.view_model.lcu_rect.width > 0 {
+                let width = state.view_model.lcu_rect.width;
+                let height = state.view_model.lcu_rect.height;
 
                 if width != state.window_width || height != state.window_height || force_sync {
                     state.window_width = width;
@@ -285,12 +285,12 @@ fn overlay_message_loop(
                     needs_paint_bench = true;
 
                     let lcu_rect = RECT {
-                        left: state.vm.lcu_rect.x,
-                        top: state.vm.lcu_rect.y,
-                        right: state.vm.lcu_rect.x + width,
-                        bottom: state.vm.lcu_rect.y + height,
+                        left: state.view_model.lcu_rect.x,
+                        top: state.view_model.lcu_rect.y,
+                        right: state.view_model.lcu_rect.x + width,
+                        bottom: state.view_model.lcu_rect.y + height,
                     };
-                    if state.vm.hud2_visible {
+                    if state.view_model.hud2_visible {
                         let bench_rect = hud2::get_bench_container_rect(width, height);
                         let bench_x = lcu_rect.left + bench_rect.x.round() as i32;
                         let bench_y = lcu_rect.top + bench_rect.y.round() as i32;
@@ -316,7 +316,7 @@ fn overlay_message_loop(
 
         // 执行重绘 (在此处执行可确保在一次消息处理循环内完成从“收到变更”到“呈现”的全过程)
         // SAFETY: state 由本线程独占，Box 存活到进程结束。
-        if needs_paint_hud && unsafe { (*state).vm.hud1_visible } {
+        if needs_paint_hud && unsafe { (*state).view_model.hud1_visible } {
             // SAFETY: hud_hwnd 有效，state 由本线程独占。
             unsafe {
                 hud1::paint_hud(hud_hwnd, &*state);
@@ -324,7 +324,7 @@ fn overlay_message_loop(
             needs_paint_hud = false;
         }
         // SAFETY: 同上，state 由本线程独占。
-        if needs_paint_bench && unsafe { (*state).vm.hud2_visible } {
+        if needs_paint_bench && unsafe { (*state).view_model.hud2_visible } {
             #[cfg(debug_assertions)]
             let paint_start = Instant::now();
 

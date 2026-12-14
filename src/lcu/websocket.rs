@@ -38,20 +38,20 @@ impl WsHandle {
     }
 }
 
-pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
+pub async fn spawn_ws_loop(credentials: &LcuCredentials) -> anyhow::Result<WsHandle> {
     use futures_util::sink::SinkExt;
     use futures_util::stream::StreamExt;
 
     let (tx, _) = broadcast::channel(1024);
     let tx_c = tx.clone();
-    let url = format!("wss://127.0.0.1:{}", creds.port);
-    let auth = creds.auth_header.clone();
-    let port = creds.port;
+    let url = format!("wss://127.0.0.1:{}", credentials.port);
+    let auth_header = credentials.auth_header.clone();
+    let port = credentials.port;
 
     // 构建带有认证信息和完整握手头信息的请求
     let request = Request::builder()
         .uri(&url)
-        .header("Authorization", &auth)
+        .header("Authorization", &auth_header)
         .header("Host", format!("127.0.0.1:{port}"))
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
@@ -59,7 +59,7 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
         .header("Sec-WebSocket-Key", client::generate_key())
         .body(())?;
 
-    let config = WebSocketConfig {
+    let websocket_config = WebSocketConfig {
         max_message_size: Some(64 * 1024 * 1024),
         max_frame_size: Some(64 * 1024 * 1024),
         ..Default::default()
@@ -72,9 +72,13 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
         .build()?;
     let connector = Connector::NativeTls(tls_connector);
 
-    info!("正在连接 LCU WebSocket: wss://127.0.0.1:{}...", creds.port);
+    info!(
+        "正在连接 LCU WebSocket: wss://127.0.0.1:{}...",
+        credentials.port
+    );
     let (ws_stream, _) =
-        connect_async_tls_with_config(request, Some(config), false, Some(connector)).await?;
+        connect_async_tls_with_config(request, Some(websocket_config), false, Some(connector))
+            .await?;
     let (mut write, mut read) = ws_stream.split();
 
     // 订阅所有事件 (Json RPC [5, "OnJsonApiEvent"])
@@ -84,8 +88,8 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
     info!("已成功订阅 LCU OnJsonApiEvent");
 
     let task = tokio::spawn(async move {
-        while let Some(msg) = read.next().await {
-            match msg {
+        while let Some(message) = read.next().await {
+            match message {
                 Ok(Message::Text(text)) => {
                     trace!("WS 原始消息: {}", text);
                     if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&text) {

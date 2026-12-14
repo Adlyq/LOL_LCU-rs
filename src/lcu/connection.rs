@@ -38,11 +38,11 @@ impl LcuCredentials {
         let mut auth_token: Option<String> = None;
 
         for arg in args {
-            let s = arg.as_ref();
-            if let Some(v) = s.strip_prefix("--app-port=") {
-                port = v.parse().ok();
-            } else if let Some(v) = s.strip_prefix("--remoting-auth-token=") {
-                auth_token = Some(v.to_owned());
+            let argument = arg.as_ref();
+            if let Some(value) = argument.strip_prefix("--app-port=") {
+                port = value.parse().ok();
+            } else if let Some(value) = argument.strip_prefix("--remoting-auth-token=") {
+                auth_token = Some(value.to_owned());
             }
         }
 
@@ -62,28 +62,28 @@ impl LcuCredentials {
 ///
 /// 如果进程不存在或参数不完整，返回 `None`（由调用方负责重试）。
 pub fn find_lcu_credentials() -> Option<LcuCredentials> {
-    let mut sys = System::new();
-    sys.refresh_processes_specifics(
+    let mut system = System::new();
+    system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         false,
         ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
     );
 
-    for process in sys.processes().values() {
+    for process in system.processes().values() {
         let name = process.name().to_string_lossy().to_lowercase();
         if LCU_PROCESS_NAMES.iter().any(|&n| name == n) {
-            let cmd: Vec<String> = process
+            let command_line: Vec<String> = process
                 .cmd()
                 .iter()
-                .map(|s| s.to_string_lossy().into_owned())
+                .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
-            if let Some(creds) = LcuCredentials::from_cmdline(&cmd) {
+            if let Some(credentials) = LcuCredentials::from_cmdline(&command_line) {
                 info!(
                     "找到 LCU 进程: {} (port={})",
                     process.name().to_string_lossy(),
-                    creds.port
+                    credentials.port
                 );
-                return Some(creds);
+                return Some(credentials);
             }
         }
     }
@@ -101,7 +101,7 @@ pub fn find_lcu_credentials() -> Option<LcuCredentials> {
 pub async fn wait_for_credentials() -> LcuCredentials {
     loop {
         match find_lcu_credentials() {
-            Some(creds) => return creds,
+            Some(credentials) => return credentials,
             None => {
                 warn!("未找到 LCU 进程，500ms 后重新扫描进程列表...");
                 sleep(Duration::from_millis(500)).await;
@@ -114,7 +114,7 @@ pub async fn wait_for_credentials() -> LcuCredentials {
 ///
 /// 使用 `native-tls`（Windows `SChannel`）+ `danger_accept_invalid_certs`
 /// 绕过证书校验（与 Python willump 行为一致；内网 127.0.0.1 无 MITM 风险）。
-pub fn build_client(creds: &LcuCredentials) -> Result<Client> {
+pub fn build_client(credentials: &LcuCredentials) -> Result<Client> {
     let client = ClientBuilder::new()
         .use_native_tls()
         .danger_accept_invalid_certs(true)
@@ -124,7 +124,10 @@ pub fn build_client(creds: &LcuCredentials) -> Result<Client> {
             let mut headers = HeaderMap::new();
             headers.insert(
                 AUTHORIZATION,
-                creds.auth_header.parse().context("auth header 解析失败")?,
+                credentials
+                    .auth_header
+                    .parse()
+                    .context("auth header 解析失败")?,
             );
             headers.insert(
                 CONTENT_TYPE,
