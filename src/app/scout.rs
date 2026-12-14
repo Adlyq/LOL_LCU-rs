@@ -1,11 +1,14 @@
 //! 战绩与组队分析服务。
 
+use std::sync::Arc;
+
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::app::event::{AppEvent, ScoutTarget};
+use crate::app::matches::MatchRepository;
 use crate::app::premade::{self, PlayerInfo, TeamSnapshot};
 use crate::app::prophet;
 use crate::lcu::api::LcuClient;
@@ -64,6 +67,7 @@ impl ScoutService {
 
         // 2. Prophet 评分分析
         let mut join_set = JoinSet::new();
+        let matches = MatchRepository::shared();
 
         let teams = [
             (my_team, ScoutTarget::MyTeam),
@@ -73,11 +77,13 @@ impl ScoutService {
             for (puuid, name) in team {
                 let api_clone = api.clone();
                 let token_clone = token.clone();
+                let player_repository = matches.clone();
                 join_set.spawn(async move {
                     if token_clone.is_cancelled() {
                         return None;
                     }
-                    let (content, grade) = Self::scout_player(&api_clone, &puuid, &name).await;
+                    let (content, grade) =
+                        Self::scout_player(&api_clone, &puuid, &name, player_repository).await;
                     Some((puuid, content, grade, target))
                 });
             }
@@ -101,7 +107,12 @@ impl ScoutService {
         info!("[Scout] 分析任务结束");
     }
 
-    async fn scout_player(api: &LcuClient, puuid: &str, name: &str) -> (String, Option<String>) {
+    async fn scout_player(
+        api: &LcuClient,
+        puuid: &str,
+        name: &str,
+        repository: Arc<MatchRepository>,
+    ) -> (String, Option<String>) {
         // 1. 获取战绩摘要 (最近 8 场)
         let history = match api.get_match_history(puuid, 8).await {
             Ok(v) => v,
@@ -130,7 +141,8 @@ impl ScoutService {
         for m in matches {
             if let Some(game_id) = m.get("gameId").and_then(|v| v.as_i64()) {
                 let api_clone = api.clone();
-                join_set.spawn(async move { api_clone.get_game(game_id).await });
+                let repository = repository.clone();
+                join_set.spawn(async move { repository.game(&api_clone, game_id).await });
             }
         }
 
