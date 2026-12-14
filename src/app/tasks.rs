@@ -5,6 +5,7 @@
 //! - 客户端窗口比例自动修复 (独立运行)。
 //! - Overlay 坐标同步监控。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -44,6 +45,7 @@ pub async fn window_fix_loop(
 pub async fn window_position_monitor_loop(
     event_tx: mpsc::Sender<AppEvent>,
     window: Arc<dyn WindowPort>,
+    champ_select_active: Arc<AtomicBool>,
     token: CancellationToken,
 ) {
     loop {
@@ -62,8 +64,13 @@ pub async fn window_position_monitor_loop(
             });
         }
 
+        let interval = if champ_select_active.load(Ordering::Relaxed) {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_millis(1000)
+        };
         tokio::select! {
-            _ = sleep(Duration::from_millis(150)) => {}
+            _ = sleep(interval) => {}
             _ = token.cancelled() => break,
         }
     }

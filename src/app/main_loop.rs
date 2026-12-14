@@ -2,6 +2,7 @@
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -36,6 +37,7 @@ pub struct MainLoopContext {
     pub window: Arc<dyn WindowPort>,
     pub state: Arc<Mutex<RuntimeState>>,
     pub config: SharedConfig,
+    pub champ_select_active: Arc<AtomicBool>,
     pub shutdown: CancellationToken,
 }
 
@@ -47,6 +49,7 @@ pub struct MainLoop {
     window: Arc<dyn WindowPort>,
     state: Arc<Mutex<RuntimeState>>,
     config: SharedConfig,
+    champ_select_active: Arc<AtomicBool>,
     api: Option<LcuClient>,
 
     // 定时器代次：新调度/取消时递增，过期任务的事件会被忽略
@@ -78,6 +81,7 @@ impl MainLoop {
             window,
             state,
             config,
+            champ_select_active,
             shutdown,
         } = context;
         let initial_view_model = {
@@ -99,6 +103,7 @@ impl MainLoop {
             window,
             state,
             config,
+            champ_select_active,
             api: None,
             hide_generation: 0,
             accept_generation: 0,
@@ -166,10 +171,12 @@ impl MainLoop {
                     let position_event_sender = self.event_tx.clone();
                     let position_token = lcu_token.clone();
                     let position_window_port = self.window.clone();
+                    let position_active = self.champ_select_active.clone();
                     self.tasks.spawn(async move {
                         tasks::window_position_monitor_loop(
                             position_event_sender,
                             position_window_port,
+                            position_active,
                             position_token,
                         )
                         .await;
@@ -189,6 +196,7 @@ impl MainLoop {
                         token.cancel();
                     }
 
+                    self.champ_select_active.store(false, Ordering::Relaxed);
                     self.state.lock().cancel_pick_task();
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.is_connected = false;
@@ -310,6 +318,8 @@ impl MainLoop {
         let mut view_model = self.view_model_tx.borrow().clone();
         view_model.current_phase = phase.clone();
 
+        self.champ_select_active
+            .store(phase == gameflow::CHAMP_SELECT, Ordering::Relaxed);
         view_model.hud2_visible = phase == gameflow::CHAMP_SELECT;
         view_model.hud1_visible = true;
 

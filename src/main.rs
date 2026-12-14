@@ -9,6 +9,7 @@
 mod win;
 
 use std::process;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,6 +111,7 @@ async fn main() {
 
     let config = config::new_shared_config();
     let state = state::new_shared_state();
+    let champ_select_active = Arc::new(AtomicBool::new(false));
 
     // ── 初始化核心事件总线 ──────────────────────────────────────────
     let shutdown = CancellationToken::new();
@@ -130,6 +132,7 @@ async fn main() {
         window,
         state: state.clone(),
         config: config.clone(),
+        champ_select_active,
         shutdown: shutdown.clone(),
     });
     let mut main_loop_task = tokio::spawn(async move {
