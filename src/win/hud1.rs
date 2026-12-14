@@ -244,25 +244,27 @@ fn paint_score_sections(
     font: HFONT,
     pen: HPEN,
 ) {
-    const NAME_X: i32 = 0;
-    const SCORE_X: i32 = 220;
-    const KDA_X: i32 = 280;
-    const WIN_X: i32 = 340;
-    const DG_X: i32 = 410;
-    const CHAMPION_X: i32 = 480;
-    const TIER_X: i32 = 580;
-
-    const NAME_W: i32 = 220;
     const ICON_SIZE: i32 = 24;
     const ICON_GAP: i32 = 4;
-    const NAME_TEXT_X: i32 = NAME_X + ICON_SIZE + ICON_GAP;
-    const NAME_TEXT_W: i32 = NAME_W - ICON_SIZE - ICON_GAP;
+    const NAME_TEXT_W: i32 = 220 - ICON_SIZE - ICON_GAP;
     const SCORE_W: i32 = 60;
     const KDA_W: i32 = 60;
     const WIN_W: i32 = 70;
     const DG_W: i32 = 70;
     const CHAMPION_W: i32 = 100;
     const TIER_W: i32 = 45;
+
+    // 游戏内通常拿不到玩家名，只有头像；此时收窄姓名列，避免大片留白。
+    let has_names = sections
+        .iter()
+        .flat_map(|section| &section.rows)
+        .any(|row| !row.name.is_empty() && row.name != row.champion_name);
+    let name_text_x = ICON_SIZE + ICON_GAP;
+    let (score_x, kda_x, win_x, dg_x, champion_x, tier_x) = if has_names {
+        (220, 280, 340, 410, 480, 580)
+    } else {
+        (44, 104, 164, 234, 304, 404)
+    };
 
     let row_height = style.line_height;
     let text_color = theme::row_color(&HudRowKind::LastMatch, style);
@@ -273,14 +275,25 @@ fn paint_score_sections(
     unsafe {
         let old_font = SelectObject(hdc, font);
 
+        if has_names {
+            draw_cell(
+                hdc,
+                "玩家",
+                x + name_text_x,
+                y,
+                NAME_TEXT_W,
+                CellAlign::Left,
+                text_color,
+                pen,
+            );
+        }
         for (column, width, label, align) in [
-            (NAME_TEXT_X, NAME_TEXT_W, "玩家", CellAlign::Left),
-            (SCORE_X, SCORE_W, "评分", CellAlign::Right),
-            (KDA_X, KDA_W, "KDA", CellAlign::Right),
-            (WIN_X, WIN_W, "胜率", CellAlign::Right),
-            (DG_X, DG_W, "伤转", CellAlign::Right),
-            (CHAMPION_X, CHAMPION_W, "英雄", CellAlign::Right),
-            (TIER_X, TIER_W, "T", CellAlign::Left),
+            (score_x, SCORE_W, "评分", CellAlign::Right),
+            (kda_x, KDA_W, "KDA", CellAlign::Right),
+            (win_x, WIN_W, "胜率", CellAlign::Right),
+            (dg_x, DG_W, "伤转", CellAlign::Right),
+            (champion_x, CHAMPION_W, "英雄", CellAlign::Right),
+            (tier_x, TIER_W, "T", CellAlign::Left),
         ] {
             draw_cell(hdc, label, x + column, y, width, align, text_color, pen);
         }
@@ -312,31 +325,33 @@ fn paint_score_sections(
                         pixels,
                         window_width,
                         window_height,
-                        x + NAME_X,
+                        x,
                         y + (row_height - ICON_SIZE) / 2,
                         ICON_SIZE,
                         icon,
                     );
                 }
-                let name = if row.name == row.champion_name {
-                    ""
-                } else {
-                    row.name.as_str()
-                };
-                draw_cell(
-                    hdc,
-                    name,
-                    x + NAME_TEXT_X,
-                    y,
-                    NAME_TEXT_W,
-                    CellAlign::Left,
-                    text_color,
-                    pen,
-                );
+                if has_names {
+                    let name = if row.name == row.champion_name {
+                        ""
+                    } else {
+                        row.name.as_str()
+                    };
+                    draw_cell(
+                        hdc,
+                        name,
+                        x + name_text_x,
+                        y,
+                        NAME_TEXT_W,
+                        CellAlign::Left,
+                        text_color,
+                        pen,
+                    );
+                }
                 draw_cell(
                     hdc,
                     &format!("{:.1}", row.score),
-                    x + SCORE_X,
+                    x + score_x,
                     y,
                     SCORE_W,
                     CellAlign::Right,
@@ -346,7 +361,7 @@ fn paint_score_sections(
                 draw_cell(
                     hdc,
                     &format!("{:.1}", row.kda),
-                    x + KDA_X,
+                    x + kda_x,
                     y,
                     KDA_W,
                     CellAlign::Right,
@@ -356,7 +371,7 @@ fn paint_score_sections(
                 draw_cell(
                     hdc,
                     &format!("{:.0}%", row.win_rate * 100.0),
-                    x + WIN_X,
+                    x + win_x,
                     y,
                     WIN_W,
                     CellAlign::Right,
@@ -366,7 +381,7 @@ fn paint_score_sections(
                 draw_cell(
                     hdc,
                     &format!("{:.0}%", row.damage_gold_efficiency * 100.0),
-                    x + DG_X,
+                    x + dg_x,
                     y,
                     DG_W,
                     CellAlign::Right,
@@ -379,7 +394,7 @@ fn paint_score_sections(
                 draw_cell(
                     hdc,
                     &champion_win_rate,
-                    x + CHAMPION_X,
+                    x + champion_x,
                     y,
                     CHAMPION_W,
                     CellAlign::Right,
@@ -392,7 +407,7 @@ fn paint_score_sections(
                 draw_cell(
                     hdc,
                     &tier,
-                    x + TIER_X,
+                    x + tier_x,
                     y,
                     TIER_W,
                     CellAlign::Left,
