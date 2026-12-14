@@ -146,6 +146,12 @@ format_push_string = "warn"
 # ── 例外必须写明理由 ──────────────────────────────────────────────
 allow_attributes_without_reason = "warn"
 
+[profile.dev]
+# 传输到 Windows 调试时体积优先：保留 debug_assertions，去掉 DWARF 与符号。
+debug = 0
+opt-level = 1
+strip = "symbols"
+
 [profile.release]
 opt-level = 3
 lto = true

@@ -34,6 +34,7 @@ cargo check --target x86_64-pc-windows-gnu
 ```
 
 - release 构建是 GUI 子系统，没有自己的控制台；从终端启动或使用 debug 构建查看日志。
+- debug 构建去掉了 DWARF 与符号（`[profile.dev]`：`debug = 0`、`strip = "symbols"`），exe 约 15 MB，方便传到 Windows；需要完整调试符号时临时覆盖 profile 构建。
 - 程序单实例运行：已有实例时新进程退出——release 弹提示框，debug 只打印一行。
 - 用户配置：`%APPDATA%\lol-lcu\config.toml`（缺失字段取默认值；旧 `config.json` 自动迁移）。
 
