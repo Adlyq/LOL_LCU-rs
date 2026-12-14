@@ -66,80 +66,84 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         let mut y = theme::HUD1_Y;
         let x = theme::HUD1_X;
 
-        // 渲染标题
-        if !view_model.hud1_title.is_empty() {
-            let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(
-                memory_dc,
-                &view_model.hud1_title,
-                x,
-                y,
-                theme::title(&view_model.hud_style),
-                outline_pen,
-            );
-            SelectObject(memory_dc, old_font);
-            y += view_model.hud_style.title_height();
-        }
-
-        // 渲染列表内容
-        let pixels =
-            slice::from_raw_parts_mut(surface.bits_u32(), (window_width * window_height) as usize);
-        if let Some(panel) = &view_model.last_match_panel {
-            paint_last_match(
-                memory_dc,
-                pixels,
-                window_width,
-                window_height,
-                x,
-                y,
-                panel,
-                &view_model.hud_style,
-                prophet_font,
-                outline_pen,
-            );
-        } else {
-            const MEMBER_ICON_SIZE: i32 = 22;
-            const MEMBER_ICON_GAP: i32 = 2;
-            for row in &view_model.hud1_lines {
-                let color = theme::row_color(&row.kind, &view_model.hud_style);
+        if view_model.hud1_visible {
+            // 渲染标题
+            if !view_model.hud1_title.is_empty() {
                 let old_font = SelectObject(memory_dc, font);
-                draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
-                if !row.icons.is_empty() {
-                    let text_width = measure_text(memory_dc, &row.text);
-                    let mut icon_x = x + text_width + 8;
-                    let icon_y = y + (view_model.hud_style.line_height - MEMBER_ICON_SIZE) / 2;
-                    for icon in &row.icons {
-                        blit_icon(
-                            pixels,
-                            window_width,
-                            window_height,
-                            icon_x,
-                            icon_y,
-                            MEMBER_ICON_SIZE,
-                            icon,
-                        );
-                        icon_x += MEMBER_ICON_SIZE + MEMBER_ICON_GAP;
-                    }
-                }
+                draw_optimized_stroked_text(
+                    memory_dc,
+                    &view_model.hud1_title,
+                    x,
+                    y,
+                    theme::title(&view_model.hud_style),
+                    outline_pen,
+                );
                 SelectObject(memory_dc, old_font);
-                y += view_model.hud_style.line_height;
+                y += view_model.hud_style.title_height();
             }
-        }
 
-        if !view_model.score_sections.is_empty() {
-            y += view_model.hud_style.line_height / 2;
-            paint_score_sections(
-                memory_dc,
-                pixels,
-                window_width,
-                window_height,
-                x,
-                y,
-                &view_model.score_sections,
-                &view_model.hud_style,
-                prophet_font,
-                outline_pen,
+            // 渲染列表内容
+            let pixels = slice::from_raw_parts_mut(
+                surface.bits_u32(),
+                (window_width * window_height) as usize,
             );
+            if let Some(panel) = &view_model.last_match_panel {
+                paint_last_match(
+                    memory_dc,
+                    pixels,
+                    window_width,
+                    window_height,
+                    x,
+                    y,
+                    panel,
+                    &view_model.hud_style,
+                    prophet_font,
+                    outline_pen,
+                );
+            } else {
+                const MEMBER_ICON_SIZE: i32 = 22;
+                const MEMBER_ICON_GAP: i32 = 2;
+                for row in &view_model.hud1_lines {
+                    let color = theme::row_color(&row.kind, &view_model.hud_style);
+                    let old_font = SelectObject(memory_dc, font);
+                    draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
+                    if !row.icons.is_empty() {
+                        let text_width = measure_text(memory_dc, &row.text);
+                        let mut icon_x = x + text_width + 8;
+                        let icon_y = y + (view_model.hud_style.line_height - MEMBER_ICON_SIZE) / 2;
+                        for icon in &row.icons {
+                            blit_icon(
+                                pixels,
+                                window_width,
+                                window_height,
+                                icon_x,
+                                icon_y,
+                                MEMBER_ICON_SIZE,
+                                icon,
+                            );
+                            icon_x += MEMBER_ICON_SIZE + MEMBER_ICON_GAP;
+                        }
+                    }
+                    SelectObject(memory_dc, old_font);
+                    y += view_model.hud_style.line_height;
+                }
+            }
+
+            if !view_model.score_sections.is_empty() {
+                y += view_model.hud_style.line_height / 2;
+                paint_score_sections(
+                    memory_dc,
+                    pixels,
+                    window_width,
+                    window_height,
+                    x,
+                    y,
+                    &view_model.score_sections,
+                    &view_model.hud_style,
+                    prophet_font,
+                    outline_pen,
+                );
+            }
         }
 
         // 海克斯强化面板（右侧表格）
