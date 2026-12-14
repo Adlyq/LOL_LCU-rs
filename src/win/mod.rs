@@ -8,5 +8,6 @@ pub mod events;
 pub mod hud1;
 pub mod hud2;
 pub mod overlay;
+pub mod theme;
 pub mod tray;
 pub mod winapi;

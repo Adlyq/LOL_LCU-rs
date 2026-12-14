@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::win::overlay::WindowState;
-use crate::win::{base, winapi};
+use crate::win::{base, theme, winapi};
 use lol_lcu_core::app::viewmodel::HudRowKind;
 
 pub unsafe extern "system" fn hud_wnd_proc(
@@ -80,7 +80,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
 
         let face_name = winapi::to_wide("Microsoft YaHei");
         let font = CreateFontW(
-            22,
+            theme::TITLE_FONT_SIZE,
             0,
             0,
             0,
@@ -96,7 +96,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
             PCWSTR(face_name.as_ptr()),
         );
         let prophet_font = CreateFontW(
-            20,
+            theme::SCORE_FONT_SIZE,
             0,
             0,
             0,
@@ -114,8 +114,8 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
 
         SetBkMode(memory_dc, TRANSPARENT);
 
-        let mut y = 40;
-        let x = 10;
+        let mut y = theme::HUD1_Y;
+        let x = theme::HUD1_X;
 
         // 渲染标题
         if !state.view_model.hud1_title.is_empty() {
@@ -125,28 +125,15 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
                 &state.view_model.hud1_title,
                 x,
                 y,
-                base::rgb(0, 255, 0),
+                theme::title(),
             );
             SelectObject(memory_dc, old_font);
-            y += 32;
+            y += theme::TITLE_HEIGHT;
         }
 
         // 渲染列表内容
         for row in &state.view_model.hud1_lines {
-            let color = match &row.kind {
-                HudRowKind::MyTeamHeader => base::rgb(100, 149, 237),
-                HudRowKind::EnemyTeamHeader => base::rgb(255, 69, 0),
-                HudRowKind::Premade | HudRowKind::Info => base::rgb(200, 200, 200),
-                HudRowKind::Score { grade, .. } => match grade.as_deref() {
-                    Some("通天代") => base::rgb(255, 215, 0),
-                    Some("小代") => base::rgb(255, 100, 255),
-                    Some("上等马") => base::rgb(255, 80, 80),
-                    Some("中等马") => base::rgb(100, 255, 100),
-                    Some(_) => base::rgb(200, 200, 200),
-                    None => base::rgb(120, 120, 120),
-                },
-            };
-
+            let color = theme::row_color(&row.kind);
             let font = if matches!(row.kind, HudRowKind::Score { .. }) {
                 prophet_font
             } else {
@@ -155,7 +142,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
             let old_font = SelectObject(memory_dc, font);
             draw_optimized_stroked_text(memory_dc, &row.text, x, y, color);
             SelectObject(memory_dc, old_font);
-            y += 24;
+            y += theme::LINE_HEIGHT;
         }
 
         // 后处理：将有像素的区域 Alpha 设为 255
