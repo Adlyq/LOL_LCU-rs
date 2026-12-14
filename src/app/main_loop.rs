@@ -14,6 +14,7 @@ use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::{AppEvent, ScoutTarget, TimerId, TrayAction};
+use crate::app::icons::IconService;
 use crate::app::matches::MatchRepository;
 use crate::app::ports::{UiPort, WindowPort};
 use crate::app::scout::{ScoutOptions, ScoutService};
@@ -63,6 +64,7 @@ pub struct MainLoop {
     champion_data: Arc<ChampionDataService>,
     static_data: Arc<StaticDataService>,
     match_repository: Arc<MatchRepository>,
+    icon_service: Arc<IconService>,
     static_data_cache: Option<Arc<StaticData>>,
     static_data_loading: bool,
     champion_snapshot: Option<Arc<ChampionDataSnapshot>>,
@@ -134,6 +136,7 @@ impl MainLoop {
             champion_data: ChampionDataService::shared(),
             static_data: StaticDataService::shared(),
             match_repository: MatchRepository::shared(),
+            icon_service: IconService::shared(),
             static_data_cache: None,
             static_data_loading: false,
             champion_snapshot: None,
@@ -246,6 +249,7 @@ impl MainLoop {
                     view_model.current_phase = "Disconnected".to_string();
                     view_model.hud1_title = "等待 LCU 连接...".to_string();
                     view_model.hud1_lines.clear();
+                    view_model.last_match_panel = None;
                     view_model.hud2_selected_slot = None;
                     view_model.bench_champion_ids.clear();
                     view_model.bench_labels.clear();
@@ -300,7 +304,7 @@ impl MainLoop {
                     self.handle_scout_result(puuid, content, grade, target)
                         .await;
                 }
-                AppEvent::LastMatch { title, lines } => {
+                AppEvent::LastMatch { panel } => {
                     let phase = self.view_model_tx.borrow().current_phase.clone();
                     if !matches!(
                         phase.as_str(),
@@ -311,8 +315,9 @@ impl MainLoop {
                     }
                     self.last_match_loaded = true;
                     let mut view_model = self.view_model_tx.borrow().clone();
-                    view_model.hud1_title = title;
-                    view_model.hud1_lines = lines;
+                    view_model.hud1_title = panel.title.clone();
+                    view_model.hud1_lines.clear();
+                    view_model.last_match_panel = Some(panel);
                     self.send_vm(view_model);
                 }
                 AppEvent::ChampionData(snapshot) => {
@@ -455,6 +460,7 @@ impl MainLoop {
                 gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK => {
                     if !self.last_match_loaded {
                         view_model.hud1_lines.clear();
+                        view_model.last_match_panel = None;
                     }
                     view_model.hud1_title = "上一局".to_string();
                     self.ensure_last_match();
@@ -462,11 +468,13 @@ impl MainLoop {
                 gameflow::NONE => {
                     view_model.hud1_title = "已连接".to_string();
                     view_model.hud1_lines.clear();
+                    view_model.last_match_panel = None;
                     self.last_match_loaded = false;
                 }
                 _ => {
                     view_model.hud1_title = format!("阶段: {phase}");
                     view_model.hud1_lines.clear();
+                    view_model.last_match_panel = None;
                     view_model.hud1_visible = false;
                     self.last_match_loaded = false;
                 }
@@ -494,6 +502,7 @@ impl MainLoop {
             self.last_match_loaded = false;
             self.reset_scout_results();
             view_model.hud1_lines.clear();
+            view_model.last_match_panel = None;
             view_model.hud1_visible = true;
         }
 
@@ -1025,18 +1034,20 @@ impl MainLoop {
         self.last_match_loaded = true;
         let static_data = self.static_data.clone();
         let match_repository = self.match_repository.clone();
+        let icon_service = self.icon_service.clone();
         let event_tx = self.event_tx.clone();
         let history_count = self.config.lock().history_count;
         self.tasks.spawn(async move {
-            if let Some(view) =
-                last_match::load(&api, &static_data, &match_repository, history_count).await
+            if let Some(panel) = last_match::load(
+                &api,
+                &static_data,
+                &match_repository,
+                &icon_service,
+                history_count,
+            )
+            .await
             {
-                let _ = event_tx
-                    .send(AppEvent::LastMatch {
-                        title: view.title,
-                        lines: view.lines,
-                    })
-                    .await;
+                let _ = event_tx.send(AppEvent::LastMatch { panel }).await;
             }
         });
     }

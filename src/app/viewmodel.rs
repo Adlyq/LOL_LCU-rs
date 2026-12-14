@@ -1,6 +1,56 @@
 //! UI 只读快照：MainLoop 每次状态变化后发布，UI 线程只按它重绘。
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
+
+/// 已解码的装备图标（RGBA）。
+#[derive(Debug, Clone)]
+pub struct GameIcon {
+    pub id: i64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+impl PartialEq for GameIcon {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.width == other.width
+            && self.height == other.height
+            && Arc::ptr_eq(&self.rgba, &other.rgba)
+    }
+}
+
+/// 上一局势面板中的一行。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LastMatchRow {
+    pub champion: String,
+    pub player: String,
+    pub kills: f64,
+    pub deaths: f64,
+    pub assists: f64,
+    pub damage: f64,
+    pub damage_taken: f64,
+    pub damage_share: f64,
+    pub damage_taken_share: f64,
+    pub items: Vec<GameIcon>,
+}
+
+/// 上一局势面板中的一支队伍。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LastMatchTeam {
+    pub name: String,
+    pub is_my_team: bool,
+    pub rows: Vec<LastMatchRow>,
+}
+
+/// 上一局势面板。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LastMatchPanel {
+    pub title: String,
+    pub teams: Vec<LastMatchTeam>,
+}
 
 /// HUD 配色（RGB）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +63,18 @@ pub struct HudPalette {
     pub accent: [u8; 3],
     pub bench_label: [u8; 3],
     pub outline: [u8; 3],
+    #[serde(default = "default_damage_bar")]
+    pub damage_bar: [u8; 3],
+    #[serde(default = "default_taken_bar")]
+    pub taken_bar: [u8; 3],
+}
+
+fn default_damage_bar() -> [u8; 3] {
+    [220, 90, 60]
+}
+
+fn default_taken_bar() -> [u8; 3] {
+    [80, 150, 220]
 }
 
 impl HudPalette {
@@ -25,6 +87,8 @@ impl HudPalette {
             accent: [255, 215, 0],
             bench_label: [200, 220, 255],
             outline: [10, 10, 10],
+            damage_bar: [220, 90, 60],
+            taken_bar: [80, 150, 220],
         }
     }
 
@@ -37,6 +101,8 @@ impl HudPalette {
             accent: [255, 0, 255],
             bench_label: [255, 255, 0],
             outline: [0, 0, 0],
+            damage_bar: [255, 80, 80],
+            taken_bar: [80, 200, 255],
         }
     }
 
@@ -49,6 +115,8 @@ impl HudPalette {
             accent: [240, 200, 120],
             bench_label: [180, 200, 210],
             outline: [20, 20, 20],
+            damage_bar: [210, 120, 100],
+            taken_bar: [120, 170, 210],
         }
     }
 }
@@ -128,6 +196,9 @@ pub struct ViewModel {
     pub hud1_title: String,
     /// HUD1 显示的内容行 (如 Prophet 评分)。
     pub hud1_lines: Vec<HudRow>,
+
+    /// 上一局结构化面板；房间/匹配阶段使用。
+    pub last_match_panel: Option<LastMatchPanel>,
 
     /// HUD2 (板凳席) 是否显示。
     pub hud2_visible: bool,

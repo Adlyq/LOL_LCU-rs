@@ -78,6 +78,12 @@ impl LcuClient {
         Self::check_status(resp, "GET", endpoint).await
     }
 
+    /// 获取客户端资源原始字节（如 `/lol-game-data/assets/...`）。
+    pub async fn get_asset_bytes(&self, endpoint: &str) -> Result<Vec<u8>, LcuApiError> {
+        let resp = self.raw_get(endpoint).await?;
+        Ok(resp.bytes().await?.to_vec())
+    }
+
     pub(crate) async fn raw_post(
         &self,
         endpoint: &str,

@@ -4,6 +4,7 @@ pub mod augment_panel;
 pub mod config;
 pub mod event;
 pub mod handlers;
+pub mod icons;
 pub mod last_match;
 pub mod main_loop;
 pub mod matches;

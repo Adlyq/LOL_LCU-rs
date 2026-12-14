@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::app::viewmodel::{HudFontRole, HudPalettePreset, HudRow};
+use crate::app::viewmodel::{HudFontRole, HudPalettePreset, HudRow, LastMatchPanel};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
 use crate::providers::champion_data::ChampionDataSnapshot;
@@ -46,7 +46,7 @@ pub enum AppEvent {
     },
 
     /// 上一局战绩面板内容。
-    LastMatch { title: String, lines: Vec<HudRow> },
+    LastMatch { panel: LastMatchPanel },
 
     /// 当前对局的英雄数据快照。
     ChampionData(Arc<ChampionDataSnapshot>),

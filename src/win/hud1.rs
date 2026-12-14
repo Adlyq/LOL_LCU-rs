@@ -5,8 +5,8 @@ use std::{ptr, slice};
 use tracing::trace;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPath, EndPath, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, StrokePath,
-    TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, HPEN, TRANSPARENT,
+    BeginPath, EndPath, GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    StrokePath, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, HFONT, HPEN, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowRect, UpdateLayeredWindow, HTTRANSPARENT, ULW_ALPHA, WM_NCHITTEST,
@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::win::overlay::WindowState;
 use crate::win::{theme, winapi};
-use lol_lcu_core::app::viewmodel::HudRowKind;
+use lol_lcu_core::app::viewmodel::{GameIcon, HudRowKind, HudStyle, LastMatchPanel};
 
 pub unsafe extern "system" fn hud_wnd_proc(
     hwnd: HWND,
@@ -81,17 +81,36 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         }
 
         // 渲染列表内容
-        for row in &view_model.hud1_lines {
-            let color = theme::row_color(&row.kind, &view_model.hud_style);
-            let font = if matches!(row.kind, HudRowKind::Score { .. }) {
-                prophet_font
-            } else {
-                font
-            };
-            let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
-            SelectObject(memory_dc, old_font);
-            y += view_model.hud_style.line_height;
+        if let Some(panel) = &view_model.last_match_panel {
+            let pixels = slice::from_raw_parts_mut(
+                surface.bits_u32(),
+                (window_width * window_height) as usize,
+            );
+            paint_last_match(
+                memory_dc,
+                pixels,
+                window_width,
+                window_height,
+                x,
+                y,
+                panel,
+                &view_model.hud_style,
+                prophet_font,
+                outline_pen,
+            );
+        } else {
+            for row in &view_model.hud1_lines {
+                let color = theme::row_color(&row.kind, &view_model.hud_style);
+                let font = if matches!(row.kind, HudRowKind::Score { .. }) {
+                    prophet_font
+                } else {
+                    font
+                };
+                let old_font = SelectObject(memory_dc, font);
+                draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
+                SelectObject(memory_dc, old_font);
+                y += view_model.hud_style.line_height;
+            }
         }
 
         // 海克斯强化面板（右侧）
@@ -129,6 +148,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         }
 
         // 后处理：将有像素的区域 Alpha 设为 255
+        let _ = GdiFlush();
         let pixels =
             slice::from_raw_parts_mut(surface.bits(), (window_width * window_height * 4) as usize);
         let (pixels, _remainder) = pixels.as_chunks_mut::<4>();
@@ -196,4 +216,282 @@ unsafe fn draw_optimized_stroked_text(
 
         SelectObject(hdc, old_pen);
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "绘制表格需要同时传递设备、像素表面、尺寸、原点与样式"
+)]
+unsafe fn paint_last_match(
+    hdc: HDC,
+    pixels: &mut [u32],
+    window_width: i32,
+    window_height: i32,
+    x: i32,
+    mut y: i32,
+    panel: &LastMatchPanel,
+    style: &HudStyle,
+    font: HFONT,
+    pen: HPEN,
+) {
+    const ID_X: i32 = 0;
+    const CHAMPION_X: i32 = 150;
+    const KDA_X: i32 = 250;
+    const DAMAGE_X: i32 = 340;
+    const TAKEN_X: i32 = 580;
+    const ITEMS_X: i32 = 820;
+    const BAR_W: i32 = 110;
+    const BAR_H: i32 = 10;
+    const ICON_SIZE: i32 = 22;
+    const ICON_GAP: i32 = 2;
+
+    let row_height = style.line_height.max(26) + 2;
+    let text_color = theme::row_color(&HudRowKind::LastMatch, style);
+    let my_team_color = theme::row_color(&HudRowKind::MyTeamHeader, style);
+    let enemy_team_color = theme::row_color(&HudRowKind::EnemyTeamHeader, style);
+
+    // SAFETY: hdc 与像素切片来自调用方的有效表面；文字绘制与像素填充互不越界。
+    unsafe {
+        let old_font = SelectObject(hdc, font);
+
+        for (column, label) in [
+            (ID_X, "ID"),
+            (CHAMPION_X, "英雄"),
+            (KDA_X, "KDA"),
+            (DAMAGE_X, "伤害"),
+            (TAKEN_X, "承伤"),
+            (ITEMS_X, "装备"),
+        ] {
+            draw_optimized_stroked_text(hdc, label, x + column, y + 2, text_color, pen);
+        }
+        y += row_height;
+
+        for team in &panel.teams {
+            let team_color = if team.is_my_team {
+                my_team_color
+            } else {
+                enemy_team_color
+            };
+            draw_optimized_stroked_text(hdc, &team.name, x + ID_X, y + 2, team_color, pen);
+            y += row_height;
+
+            for row in &team.rows {
+                if y + row_height > window_height {
+                    break;
+                }
+                draw_optimized_stroked_text(
+                    hdc,
+                    &truncate(&row.player, 14),
+                    x + ID_X,
+                    y + 2,
+                    text_color,
+                    pen,
+                );
+                draw_optimized_stroked_text(
+                    hdc,
+                    &truncate(&row.champion, 5),
+                    x + CHAMPION_X,
+                    y + 2,
+                    text_color,
+                    pen,
+                );
+                let kda = format!("{:.0}/{:.0}/{:.0}", row.kills, row.deaths, row.assists);
+                draw_optimized_stroked_text(hdc, &kda, x + KDA_X, y + 2, text_color, pen);
+
+                paint_bar(
+                    pixels,
+                    window_width,
+                    window_height,
+                    x + DAMAGE_X,
+                    y + (row_height - BAR_H) / 2,
+                    BAR_W,
+                    BAR_H,
+                    row.damage_share,
+                    style.palette.damage_bar,
+                );
+                let damage_text = format!(
+                    "{:.1}k {:.0}%",
+                    row.damage / 1000.0,
+                    row.damage_share * 100.0
+                );
+                draw_optimized_stroked_text(
+                    hdc,
+                    &damage_text,
+                    x + DAMAGE_X + BAR_W + 6,
+                    y + 2,
+                    text_color,
+                    pen,
+                );
+
+                paint_bar(
+                    pixels,
+                    window_width,
+                    window_height,
+                    x + TAKEN_X,
+                    y + (row_height - BAR_H) / 2,
+                    BAR_W,
+                    BAR_H,
+                    row.damage_taken_share,
+                    style.palette.taken_bar,
+                );
+                let taken_text = format!(
+                    "{:.1}k {:.0}%",
+                    row.damage_taken / 1000.0,
+                    row.damage_taken_share * 100.0
+                );
+                draw_optimized_stroked_text(
+                    hdc,
+                    &taken_text,
+                    x + TAKEN_X + BAR_W + 6,
+                    y + 2,
+                    text_color,
+                    pen,
+                );
+
+                let mut icon_x = x + ITEMS_X;
+                for icon in &row.items {
+                    blit_icon(
+                        pixels,
+                        window_width,
+                        window_height,
+                        icon_x,
+                        y + (row_height - ICON_SIZE) / 2,
+                        ICON_SIZE,
+                        icon,
+                    );
+                    icon_x += ICON_SIZE + ICON_GAP;
+                }
+
+                y += row_height;
+            }
+        }
+
+        SelectObject(hdc, old_font);
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "进度条需要表面、尺寸、坐标与颜色"
+)]
+fn paint_bar(
+    pixels: &mut [u32],
+    window_width: i32,
+    window_height: i32,
+    x: i32,
+    y: i32,
+    bar_width: i32,
+    bar_height: i32,
+    share: f64,
+    color: [u8; 3],
+) {
+    fill_rect(
+        pixels,
+        window_width,
+        window_height,
+        x,
+        y,
+        bar_width,
+        bar_height,
+        [45, 45, 45],
+    );
+    let filled = (f64::from(bar_width) * share.clamp(0.0, 1.0)).round() as i32;
+    if filled > 0 {
+        fill_rect(
+            pixels,
+            window_width,
+            window_height,
+            x,
+            y,
+            filled,
+            bar_height,
+            color,
+        );
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "像素矩形填充需要表面、尺寸、坐标与颜色"
+)]
+fn fill_rect(
+    pixels: &mut [u32],
+    window_width: i32,
+    window_height: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    color: [u8; 3],
+) {
+    let packed = 0xff00_0000
+        | (u32::from(color[0]) << 16)
+        | (u32::from(color[1]) << 8)
+        | u32::from(color[2]);
+    for py in y.max(0)..(y + height).min(window_height) {
+        for px in x.max(0)..(x + width).min(window_width) {
+            let index = (py * window_width + px) as usize;
+            if let Some(pixel) = pixels.get_mut(index) {
+                *pixel = packed;
+            }
+        }
+    }
+}
+
+fn blit_icon(
+    pixels: &mut [u32],
+    window_width: i32,
+    window_height: i32,
+    x: i32,
+    y: i32,
+    size: i32,
+    icon: &GameIcon,
+) {
+    if size <= 0 || icon.width == 0 || icon.height == 0 {
+        return;
+    }
+    for py in 0..size {
+        let source_y = (py as u32 * icon.height / size as u32).min(icon.height - 1);
+        for px in 0..size {
+            let source_x = (px as u32 * icon.width / size as u32).min(icon.width - 1);
+            let source_index = ((source_y * icon.width + source_x) * 4) as usize;
+            let alpha = icon.rgba.get(source_index + 3).copied().unwrap_or(0);
+            if alpha == 0 {
+                continue;
+            }
+            let red = u32::from(icon.rgba.get(source_index).copied().unwrap_or(0));
+            let green = u32::from(icon.rgba.get(source_index + 1).copied().unwrap_or(0));
+            let blue = u32::from(icon.rgba.get(source_index + 2).copied().unwrap_or(0));
+            let alpha = u32::from(alpha);
+
+            let dest_x = x + px;
+            let dest_y = y + py;
+            if dest_x < 0 || dest_y < 0 || dest_x >= window_width || dest_y >= window_height {
+                continue;
+            }
+            let dest_index = (dest_y * window_width + dest_x) as usize;
+            let Some(dest) = pixels.get(dest_index).copied() else {
+                continue;
+            };
+            let inverse = 255 - alpha;
+            let dest_red = (dest >> 16) & 0xff;
+            let dest_green = (dest >> 8) & 0xff;
+            let dest_blue = dest & 0xff;
+            let red = (red * alpha + dest_red * inverse) / 255;
+            let green = (green * alpha + dest_green * inverse) / 255;
+            let blue = (blue * alpha + dest_blue * inverse) / 255;
+            if let Some(pixel) = pixels.get_mut(dest_index) {
+                *pixel = 0xff00_0000 | (red << 16) | (green << 8) | blue;
+            }
+        }
+    }
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut result: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    result.push('…');
+    result
 }

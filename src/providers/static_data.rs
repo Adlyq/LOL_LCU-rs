@@ -24,6 +24,8 @@ struct NamedEntry {
     id: i64,
     #[serde(default)]
     name: String,
+    #[serde(default, rename = "iconPath")]
+    icon_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,6 +42,7 @@ struct AugmentEntry {
 pub struct StaticData {
     champion_names: HashMap<i64, String>,
     item_names: HashMap<i64, String>,
+    item_icons: HashMap<i64, String>,
     augment_names: HashMap<i64, String>,
     augment_rarities: HashMap<i64, String>,
 }
@@ -53,6 +56,13 @@ impl StaticData {
 
     pub fn item_name(&self, item_id: i64) -> &str {
         self.item_names.get(&item_id).map_or("", String::as_str)
+    }
+
+    pub fn item_icon_path(&self, item_id: i64) -> Option<&str> {
+        self.item_icons
+            .get(&item_id)
+            .map(String::as_str)
+            .filter(|path| !path.is_empty())
     }
 
     pub fn augment_name(&self, augment_id: i64) -> &str {
@@ -141,10 +151,16 @@ impl StaticDataService {
             .filter(|entry| entry.id > 0 && !entry.name.is_empty())
             .map(|entry| (entry.id, entry.name))
             .collect();
-        let item_names = items?
-            .into_iter()
+        let items = items?;
+        let item_names = items
+            .iter()
             .filter(|entry| entry.id > 0 && !entry.name.is_empty())
-            .map(|entry| (entry.id, entry.name))
+            .map(|entry| (entry.id, entry.name.clone()))
+            .collect();
+        let item_icons = items
+            .into_iter()
+            .filter(|entry| entry.id > 0 && !entry.icon_path.is_empty())
+            .map(|entry| (entry.id, entry.icon_path))
             .collect();
         let mut augment_names = HashMap::new();
         let mut augment_rarities = HashMap::new();
@@ -159,6 +175,7 @@ impl StaticDataService {
         Ok(StaticData {
             champion_names,
             item_names,
+            item_icons,
             augment_names,
             augment_rarities,
         })
