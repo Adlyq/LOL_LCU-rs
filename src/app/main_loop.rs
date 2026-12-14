@@ -50,6 +50,7 @@ pub struct MainLoop {
     state: Arc<Mutex<RuntimeState>>,
     config: SharedConfig,
     champ_select_active: Arc<AtomicBool>,
+    session_tx: watch::Sender<Option<ChampSelectSession>>,
     api: Option<LcuClient>,
 
     // 定时器代次：新调度/取消时递增，过期任务的事件会被忽略
@@ -84,6 +85,8 @@ impl MainLoop {
             champ_select_active,
             shutdown,
         } = context;
+        let (session_tx, _session_rx) = watch::channel(None::<ChampSelectSession>);
+
         let initial_view_model = {
             let config = config.lock();
             let mut view_model = view_model_tx.borrow().clone();
@@ -104,6 +107,7 @@ impl MainLoop {
             state,
             config,
             champ_select_active,
+            session_tx,
             api: None,
             hide_generation: 0,
             accept_generation: 0,
@@ -197,6 +201,7 @@ impl MainLoop {
                     }
 
                     self.champ_select_active.store(false, Ordering::Relaxed);
+                    let _ = self.session_tx.send(None);
                     self.state.lock().cancel_pick_task();
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.is_connected = false;
@@ -330,6 +335,7 @@ impl MainLoop {
                 token.cancel();
             }
             self.state.lock().cancel_pick_task();
+            let _ = self.session_tx.send(None);
             view_model.hud2_selected_slot = None;
             view_model.bench_champion_ids.clear();
         }
@@ -454,6 +460,7 @@ impl MainLoop {
             }
         };
 
+        let _ = self.session_tx.send(Some(session.clone()));
         if should_analyze && self.config.lock().premade_champ_select {
             self.start_champ_select_scout(session).await;
         }
@@ -590,8 +597,11 @@ impl MainLoop {
                     self.sniper_token = Some(token.clone());
                     view_model.hud2_selected_slot = Some(slot);
                     let sniper = SniperService::new(api.clone(), self.event_tx.clone());
+                    let session_rx = self.session_tx.subscribe();
                     self.tasks.spawn(async move {
-                        sniper.run_sniping(champion_id, slot, token).await;
+                        sniper
+                            .run_sniping(champion_id, slot, token, session_rx)
+                            .await;
                     });
                 } else {
                     self.state.lock().cancel_pick_task();

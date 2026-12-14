@@ -1,13 +1,14 @@
 //! 板凳席循环抢英雄服务。
 
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::app::event::AppEvent;
 use crate::lcu::api::LcuClient;
+use crate::lcu::dto::ChampSelectSession;
 
 pub struct SniperService {
     api: LcuClient,
@@ -19,7 +20,13 @@ impl SniperService {
         Self { api, event_tx }
     }
 
-    pub async fn run_sniping(&self, champion_id: i64, slot: usize, token: CancellationToken) {
+    pub async fn run_sniping(
+        &self,
+        champion_id: i64,
+        slot: usize,
+        token: CancellationToken,
+        mut session_rx: watch::Receiver<Option<ChampSelectSession>>,
+    ) {
         let api = self.api.clone();
         let event_tx = self.event_tx.clone();
 
@@ -30,26 +37,71 @@ impl SniperService {
                 break;
             }
 
+            // 优先使用 WebSocket 推送的最新选人会话，避免只看轮询结果。
+            {
+                let session = session_rx.borrow();
+                if let Some(session) = session.as_ref() {
+                    if session.local_player().and_then(|player| player.champion_id)
+                        == Some(champion_id)
+                    {
+                        info!("[Sniper] 成功抢到英雄！");
+                        break;
+                    }
+                    if !session.bench_ids().contains(&champion_id) {
+                        warn!("[Sniper] 英雄已消失");
+                        break;
+                    }
+                }
+            }
+
             // 1. 尝试交换
             let _ = api.swap_bench_champion(champion_id).await;
 
-            // 2. 间隔
-            tokio::select! {
-                _ = sleep(Duration::from_millis(300)) => {}
+            // 2. 等待会话推送或 300ms 兜底轮询
+            let session_changed = tokio::select! {
+                _ = sleep(Duration::from_millis(300)) => false,
+                changed = session_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    true
+                }
                 _ = token.cancelled() => break,
-            }
-
-            // 3. 检查状态
-            match api.get_champ_select_session().await {
-                Ok(session) => {
-                    if let Some(me) = LcuClient::get_local_player(&session) {
-                        if me.get("championId").and_then(|v| v.as_i64()) == Some(champion_id) {
+            };
+            if session_changed {
+                // 事件只用于提前结束；交换本身仍保持 300ms 最小间隔，避免高频 PATCH。
+                {
+                    let session = session_rx.borrow();
+                    if let Some(session) = session.as_ref() {
+                        if session.local_player().and_then(|player| player.champion_id)
+                            == Some(champion_id)
+                        {
                             info!("[Sniper] 成功抢到英雄！");
                             break;
                         }
+                        if !session.bench_ids().contains(&champion_id) {
+                            warn!("[Sniper] 英雄已消失");
+                            break;
+                        }
                     }
-                    let bench = LcuClient::extract_bench_champion_ids(&session);
-                    if !bench.contains(&champion_id) {
+                }
+                tokio::select! {
+                    _ = sleep(Duration::from_millis(300)) => {}
+                    _ = token.cancelled() => break,
+                }
+                continue;
+            }
+
+            // 3. 兜底检查状态
+            match api.get_champ_select_session_typed().await {
+                Ok(session) => {
+                    if session.local_player().and_then(|player| player.champion_id)
+                        == Some(champion_id)
+                    {
+                        info!("[Sniper] 成功抢到英雄！");
+                        break;
+                    }
+                    if !session.bench_ids().contains(&champion_id) {
                         warn!("[Sniper] 英雄已消失");
                         break;
                     }
