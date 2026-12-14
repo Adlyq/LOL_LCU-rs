@@ -30,7 +30,6 @@ use crate::providers::static_data::{StaticData, StaticDataService};
 #[derive(Debug, Clone)]
 struct ScoreLine {
     content: String,
-    grade: Option<String>,
 }
 
 /// `MainLoop` 的依赖集合，避免构造参数继续膨胀。
@@ -298,11 +297,9 @@ impl MainLoop {
                 AppEvent::ScoutResult {
                     puuid,
                     content,
-                    grade,
                     target,
                 } => {
-                    self.handle_scout_result(puuid, content, grade, target)
-                        .await;
+                    self.handle_scout_result(puuid, content, target).await;
                 }
                 AppEvent::LastMatch { panel } => {
                     let phase = self.view_model_tx.borrow().current_phase.clone();
@@ -340,7 +337,9 @@ impl MainLoop {
                     self.rebuild_hud();
                 }
                 AppEvent::GameSession { champion_id } => {
-                    self.set_current_champion(champion_id);
+                    if let Some(champion_id) = champion_id {
+                        self.set_current_champion(Some(champion_id));
+                    }
                 }
                 AppEvent::AugmentData {
                     champion_id,
@@ -507,13 +506,20 @@ impl MainLoop {
         }
 
         if phase == gameflow::IN_PROGRESS || phase == gameflow::GAME_START {
-            let should_analyze = {
+            let (should_analyze, first_ingame_analysis) = {
                 let mut state = self.state.lock();
-                let first_ingame_analysis = !state.premade_ingame_done;
+                let first = !state.premade_ingame_done;
                 state.premade_ingame_done = true;
-                first_ingame_analysis || (self.my_scores.is_empty() && self.their_scores.is_empty())
+                let missing_scores = self.my_scores.is_empty() || self.their_scores.is_empty();
+                (
+                    first || (phase == gameflow::IN_PROGRESS && missing_scores),
+                    first,
+                )
             };
             if should_analyze {
+                if !first_ingame_analysis {
+                    self.reset_scout_results();
+                }
                 self.start_ingame_scout().await;
             }
             view_model.hud1_visible = phase == gameflow::GAME_START;
@@ -1127,13 +1133,7 @@ impl MainLoop {
         }
     }
 
-    async fn handle_scout_result(
-        &mut self,
-        puuid: String,
-        content: String,
-        grade: Option<String>,
-        target: ScoutTarget,
-    ) {
+    async fn handle_scout_result(&mut self, puuid: String, content: String, target: ScoutTarget) {
         let phase = self.view_model_tx.borrow().current_phase.clone();
         if matches!(
             phase.as_str(),
@@ -1144,11 +1144,10 @@ impl MainLoop {
         match target {
             ScoutTarget::Premade => self.premade_message = content,
             ScoutTarget::MyTeam => {
-                self.my_scores.insert(puuid, ScoreLine { content, grade });
+                self.my_scores.insert(puuid, ScoreLine { content });
             }
             ScoutTarget::EnemyTeam => {
-                self.their_scores
-                    .insert(puuid, ScoreLine { content, grade });
+                self.their_scores.insert(puuid, ScoreLine { content });
             }
         }
 
@@ -1192,10 +1191,7 @@ impl MainLoop {
             for line in my_lines {
                 rows.push(HudRow {
                     text: line.content.clone(),
-                    kind: HudRowKind::Score {
-                        enemy: false,
-                        grade: line.grade.clone(),
-                    },
+                    kind: HudRowKind::Score { enemy: false },
                 });
             }
         }
@@ -1213,10 +1209,7 @@ impl MainLoop {
             for line in their_lines {
                 rows.push(HudRow {
                     text: line.content.clone(),
-                    kind: HudRowKind::Score {
-                        enemy: true,
-                        grade: line.grade.clone(),
-                    },
+                    kind: HudRowKind::Score { enemy: true },
                 });
             }
         }

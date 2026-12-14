@@ -45,15 +45,6 @@ pub const AKARI_VISION_MAX_SCORE: f64 = 2.0;
 /// Akari 单局/聚合总分满分。
 pub const AKARI_MAX_SCORE: f64 = 17.0;
 
-/// 聚合计分「超凡」阈值。
-pub const AGGREGATE_AKARI_OUTSTANDING_THRESHOLD: f64 = 6.5;
-/// 聚合计分「超凡」最小样本数。
-pub const AGGREGATE_AKARI_OUTSTANDING_MIN_COUNT: usize = 5;
-/// 聚合计分「通天代」阈值。
-pub const AGGREGATE_AKARI_EXTRAORDINARY_THRESHOLD: f64 = 8.0;
-/// 聚合计分「通天代」最小样本数。
-pub const AGGREGATE_AKARI_EXTRAORDINARY_MIN_COUNT: usize = 8;
-
 /// 预组队推断的默认同队场次阈值。
 pub const PREMADE_DEFAULT_THRESHOLD: usize = 5;
 /// 默认拉取的历史战绩场次。

@@ -198,6 +198,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_gameflow_player_champion_selections() {
+        use super::GameflowSession;
+
+        let session: GameflowSession = serde_json::from_value(json!({
+            "gameData": {
+                "playerChampionSelections": [
+                    { "puuid": "me", "championId": 4 }
+                ],
+                "localPlayer": { "puuid": "me" }
+            }
+        }))
+        .expect("游戏内会话应能解析");
+
+        assert_eq!(
+            session.data().player_champion_selections[0].champion_id,
+            Some(4),
+            "应从 playerChampionSelections 读到本局英雄"
+        );
+    }
+
+    #[test]
     fn parses_pre_end_of_game_sequence() {
         let notification = LcuNotification::parse(
             "/lol-pre-end-of-game/v1/currentSequenceEvent",

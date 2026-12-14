@@ -257,8 +257,8 @@ pub enum HudRowKind {
     MyTeamHeader,
     /// 敌方评分区标题。
     EnemyTeamHeader,
-    /// 玩家评分行；`grade` 由 Prophet 评分给出。
-    Score { enemy: bool, grade: Option<String> },
+    /// 玩家评分行。
+    Score { enemy: bool },
     /// 选中英雄详情。
     ChampionDetail,
     /// 海克斯强化行。

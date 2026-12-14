@@ -6,6 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::mem;
 
 use crate::analysis::player::PlayerAnalysis;
 use crate::analysis::team::{TeamAnalysis, TeamTag};
@@ -405,27 +406,43 @@ pub fn extract_teams_from_gameflow_session(
     }
 
     // 3. 检查人数并尝试从 session 根节点进一步补偿（针对 ARAM 或特殊模式）
-    if team_one.is_empty() && team_two.is_empty() {
+    if team_one.is_empty() {
         team_one = extract_team(&game_data.my_team);
+    }
+    if team_two.is_empty() {
         team_two = extract_team(&game_data.their_team);
     }
 
-    // 确定哪边是我方
-    let my_in_team_one = team_one.iter().any(|player| player.puuid == my_puuid);
-    if my_in_team_one {
-        TeamSnapshot {
-            my_team: team_one,
-            their_team: team_two,
-            my_side: Some(100),
-            their_side: Some(200),
+    // 确定哪边是我方：优先使用 localPlayer.teamId，其次按 PUUID 查找
+    let local_team_id = game_data
+        .local_player
+        .as_ref()
+        .and_then(|player| player.team_id);
+    let my_in_team_one = match local_team_id {
+        Some(100) => true,
+        Some(200) => false,
+        _ => {
+            let found = team_one.iter().any(|player| player.puuid == my_puuid);
+            found || (my_puuid.is_empty() && !team_one.is_empty())
         }
+    };
+
+    let (mut my_team, mut their_team, mut my_side, mut their_side) = if my_in_team_one {
+        (team_one, team_two, Some(100), Some(200))
     } else {
-        TeamSnapshot {
-            my_team: team_two,
-            their_team: team_one,
-            my_side: Some(200),
-            their_side: Some(100),
-        }
+        (team_two, team_one, Some(200), Some(100))
+    };
+
+    if my_team.is_empty() && !their_team.is_empty() {
+        mem::swap(&mut my_team, &mut their_team);
+        mem::swap(&mut my_side, &mut their_side);
+    }
+
+    TeamSnapshot {
+        my_team,
+        their_team,
+        my_side,
+        their_side,
     }
 }
 
@@ -566,6 +583,35 @@ mod tests {
         assert!(
             matches.iter().any(|(_, group)| group.len() == 2),
             "两名胜者应被归为同队"
+        );
+    }
+
+    #[test]
+    fn gameflow_session_falls_back_to_their_team() {
+        use std::collections::HashMap;
+
+        use crate::lcu::dto::GameflowSession;
+
+        let session: GameflowSession = serde_json::from_value(json!({
+            "gameData": {
+                "teamOne": [
+                    { "puuid": "me", "championId": 1, "teamId": 100 }
+                ],
+                "teamTwo": [],
+                "theirTeam": [
+                    { "puuid": "enemy", "championId": 2, "teamId": 200 }
+                ],
+                "localPlayer": { "puuid": "me", "teamId": 100 }
+            }
+        }))
+        .expect("游戏内会话应能解析");
+
+        let snapshot = super::extract_teams_from_gameflow_session(&session, "me", &HashMap::new());
+        assert_eq!(snapshot.my_team.len(), 1, "我方应保留");
+        assert_eq!(
+            snapshot.their_team.len(),
+            1,
+            "teamTwo 缺失时应回退 theirTeam"
         );
     }
 }

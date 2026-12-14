@@ -41,7 +41,6 @@ pub enum AppEvent {
     ScoutResult {
         puuid: String,
         content: String,
-        grade: Option<String>,
         target: ScoutTarget,
     },
 

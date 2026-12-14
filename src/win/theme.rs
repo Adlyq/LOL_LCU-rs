@@ -43,18 +43,7 @@ pub fn row_color(kind: &HudRowKind, style: &HudStyle) -> COLORREF {
         HudRowKind::Premade | HudRowKind::Info | HudRowKind::LastMatch => color(style.palette.text),
         HudRowKind::ChampionDetail => color(style.palette.accent),
         HudRowKind::Augment => color(style.palette.bench_label),
-        HudRowKind::Score { grade, .. } => score_color(grade.as_deref()),
-    }
-}
-
-fn score_color(grade: Option<&str>) -> COLORREF {
-    match grade {
-        Some("通天代") => base::rgb(255, 215, 0),
-        Some("小代") => base::rgb(255, 100, 255),
-        Some("上等马") => base::rgb(255, 80, 80),
-        Some("中等马") => base::rgb(100, 255, 100),
-        Some(_) => base::rgb(200, 200, 200),
-        None => base::rgb(120, 120, 120),
+        HudRowKind::Score { .. } => color(style.palette.accent),
     }
 }
 

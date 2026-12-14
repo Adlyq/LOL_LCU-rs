@@ -40,10 +40,6 @@ pub struct AkariScore {
 
 /// 单个玩家的聚合分析结果。
 #[derive(Debug, Clone, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "超凡与通天代是聚合计分彼此独立的两个标签"
-)]
 pub struct PlayerAnalysis {
     pub puuid: String,
     pub count: usize,
@@ -58,8 +54,6 @@ pub struct PlayerAnalysis {
     pub losing_streak: usize,
     pub avg_damage_gold_efficiency: f64,
     pub akari: AkariScore,
-    pub outstanding: bool,
-    pub extraordinary: bool,
 }
 
 /// 计算单局摘要；缺少身份或统计时返回 `None`。
@@ -354,37 +348,14 @@ pub fn analyze_player(puuid: &str, games: &[MatchData]) -> Option<PlayerAnalysis
             vision,
             total,
         },
-        outstanding: total >= constants::AGGREGATE_AKARI_OUTSTANDING_THRESHOLD
-            && count >= constants::AGGREGATE_AKARI_OUTSTANDING_MIN_COUNT,
-        extraordinary: total >= constants::AGGREGATE_AKARI_EXTRAORDINARY_THRESHOLD
-            && count >= constants::AGGREGATE_AKARI_EXTRAORDINARY_MIN_COUNT,
     })
-}
-
-/// 把 Akari 总分映射为 HUD 展示用的称号。
-pub fn grade_name(total: f64) -> &'static str {
-    if total >= 11.0 {
-        "通天代"
-    } else if total >= 9.5 {
-        "小代"
-    } else if total >= 8.0 {
-        "上等马"
-    } else if total >= 6.5 {
-        "中等马"
-    } else if total >= 5.0 {
-        "下等马"
-    } else if total >= 3.5 {
-        "纯牛马"
-    } else {
-        "没有马"
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{analyze_player, grade_name, single_summary};
+    use super::{analyze_player, single_summary};
     use crate::lcu::dto::MatchData;
 
     fn sample_game() -> MatchData {
@@ -457,12 +428,5 @@ mod tests {
         assert!((analysis.win_rate - 1.0).abs() < f64::EPSILON);
         assert!(analysis.akari.total > 0.0, "总分应为正");
         assert!(analysis.akari.total <= 17.0 + 1e-9, "总分不应超过满分");
-    }
-
-    #[test]
-    fn grade_names_are_ordered() {
-        assert_eq!(grade_name(12.0), "通天代");
-        assert_eq!(grade_name(7.0), "中等马");
-        assert_eq!(grade_name(0.0), "没有马");
     }
 }

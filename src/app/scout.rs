@@ -122,7 +122,6 @@ impl ScoutService {
             .send(AppEvent::ScoutResult {
                 puuid: "TEAM_PREMADE".to_string(),
                 content: premade_message,
-                grade: None,
                 target: ScoutTarget::Premade,
             })
             .await;
@@ -140,16 +139,15 @@ impl ScoutService {
                         .as_ref()
                         .and_then(|snapshot| snapshot.champion(champion_id))
                 });
-                let (content, grade) = match analyses.get(&player.puuid) {
+                let content = match analyses.get(&player.puuid) {
                     Some(analysis) => score_line(&player.display_name, analysis, champion),
-                    None => (format!("-- {} 评分:无有效战绩", player.display_name), None),
+                    None => format!("-- {} 评分:无有效战绩", player.display_name),
                 };
                 let _ = self
                     .event_tx
                     .send(AppEvent::ScoutResult {
                         puuid: player.puuid.clone(),
                         content,
-                        grade,
                         target,
                     })
                     .await;
@@ -289,14 +287,9 @@ fn has_full_team(game: &MatchData, puuid: &str) -> bool {
     game.participants.len() > 1 && game.stats_for(puuid).is_some()
 }
 
-fn score_line(
-    name: &str,
-    analysis: &PlayerAnalysis,
-    champion: Option<&ChampionStat>,
-) -> (String, Option<String>) {
-    let grade = player_analysis::grade_name(analysis.akari.total);
+fn score_line(name: &str, analysis: &PlayerAnalysis, champion: Option<&ChampionStat>) -> String {
     let mut content = format!(
-        "{grade} {name} {}局 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
+        "{name} {}局 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
         analysis.count,
         analysis.akari.total,
         analysis.avg_kda,
@@ -311,5 +304,5 @@ fn score_line(
             let _ = write!(content, " T{tier}");
         }
     }
-    (content, Some(grade.to_owned()))
+    content
 }
