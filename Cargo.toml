@@ -66,6 +66,10 @@ futures-util = "0.3"
 # 进程扫描（获取 LCU 进程启动参数）
 sysinfo = "0.32"
 
+[target.'cfg(not(windows))'.dependencies]
+# Linux 上仅用于本地/CI 测试核心库：系统 OpenSSL 版本可能不受支持，测试构建使用 vendored OpenSSL。
+openssl = { version = "0.10", features = ["vendored"] }
+
 [build-dependencies]
 winres = "0.1"
 

@@ -4,9 +4,9 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 
 ## 构建与验证
 
-- `.cargo/config.toml` 固定 `target = "x86_64-pc-windows-msvc"`，所以 Linux 上裸跑 `cargo check` / `cargo build` 会直接失败。本地验证用交叉目标：`cargo check --target x86_64-pc-windows-gnu`；装了 mingw-w64 时 `cargo build --target x86_64-pc-windows-gnu` 也能产出可执行文件。
+- `.cargo/config.toml` 固定 `target = "x86_64-pc-windows-msvc"`，所以 Linux 上裸跑 `cargo check` / `cargo build` 会直接失败。Windows 目标验证用：`cargo check --target x86_64-pc-windows-gnu`；装了 mingw-w64 时 `cargo build --target x86_64-pc-windows-gnu` 也能产出可执行文件。核心库的 Linux 测试需显式指定 `--target x86_64-unknown-linux-gnu`。
 - 包名是 `rust_app`，二进制是 `lol_lcu`（`[[bin]]`），产物在 `target/<target>/<profile>/lol_lcu.exe`。
-- 仓库没有任何测试用例（`cargo test` 无可跑内容），也没有可离线复现的运行路径。运行时行为只能在 Windows + 已登录的 LeagueClient 上手动验证；日志只输出到控制台，`RUST_LOG=debug` 才有细节，`trace` 会打 WS 原始报文。
+- 核心库 `lol_lcu_core`（`src/lib.rs`：app/lcu/logging）不依赖 Win32，可在 Linux 上测试：`cargo test --lib --target x86_64-unknown-linux-gnu`、`cargo clippy --lib --target x86_64-unknown-linux-gnu -- -D warnings`（非 Windows 使用 vendored OpenSSL）。Win32 UI 只在 bin 的 `src/win`，运行时行为只能在 Windows + 已登录的 LeagueClient 上手动验证；日志只输出到控制台，`RUST_LOG=debug` 才有细节，`trace` 会打 WS 原始报文。
 - CI：`.github/workflows/ci.yml` 在 push/PR 上跑 clippy 与格式检查；`.github/workflows/release.yml` 只在推送 `v*` tag 时用 windows-latest 构建 msvc release 并上传 exe。
 - `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings` 必须 0 告警，`cargo +nightly fmt --check` 必须通过；CI 跑同样的检查（见「Rust 风格」）。
 
