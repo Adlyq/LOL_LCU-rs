@@ -241,7 +241,7 @@ impl MainLoop {
                     }
 
                     self.champ_select_active.store(false, Ordering::Relaxed);
-                    let _ = self.session_tx.send(None);
+                    let _ = self.session_tx.send_replace(None);
                     self.state.lock().cancel_pick_task();
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.is_connected = false;
@@ -439,7 +439,7 @@ impl MainLoop {
                 token.cancel();
             }
             self.state.lock().cancel_pick_task();
-            let _ = self.session_tx.send(None);
+            let _ = self.session_tx.send_replace(None);
             view_model.hud2_selected_slot = None;
             view_model.bench_champion_ids.clear();
             view_model.bench_labels.clear();
@@ -605,33 +605,17 @@ impl MainLoop {
     async fn handle_session_updated(&mut self, session: ChampSelectSession) {
         self.set_current_champion(session.local_player().and_then(|player| player.champion_id));
         let bench = session.bench_ids();
-        let (bench_changed, pick_canceled) = {
+        let bench_changed = {
             let mut state = self.state.lock();
-            let bench_changed = state.current_bench_ids != bench;
-            if bench_changed {
+            let changed = state.current_bench_ids != bench;
+            if changed {
                 state.current_bench_ids = bench.clone();
             }
-            let pick_canceled = state
-                .active_pick
-                .is_some_and(|active| !bench.contains(&active.champion_id));
-            if pick_canceled {
-                state.cancel_pick_task();
-            }
-            (bench_changed, pick_canceled)
+            changed
         };
-        if pick_canceled {
-            if let Some(token) = self.sniper_token.take() {
-                token.cancel();
-            }
-        }
-        if bench_changed || pick_canceled {
+        if bench_changed {
             let mut view_model = self.view_model_tx.borrow().clone();
-            if bench_changed {
-                view_model.bench_champion_ids = bench;
-            }
-            if pick_canceled {
-                view_model.hud2_selected_slot = None;
-            }
+            view_model.bench_champion_ids = bench;
             self.send_vm(view_model);
         }
         self.rebuild_hud();
@@ -646,7 +630,7 @@ impl MainLoop {
             }
         };
 
-        let _ = self.session_tx.send(Some(session.clone()));
+        let _ = self.session_tx.send_replace(Some(session.clone()));
         if should_analyze && self.config.lock().premade_champ_select {
             self.start_champ_select_scout(session).await;
         }

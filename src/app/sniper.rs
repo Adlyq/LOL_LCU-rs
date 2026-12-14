@@ -31,6 +31,8 @@ impl SniperService {
         let event_tx = self.event_tx.clone();
 
         info!("[Sniper] 启动抢英雄任务: ID={champion_id}, Slot={slot}");
+        let mut missing_bench = 0usize;
+        let mut poll_errors = 0usize;
 
         loop {
             if token.is_cancelled() {
@@ -47,9 +49,14 @@ impl SniperService {
                         info!("[Sniper] 成功抢到英雄！");
                         break;
                     }
-                    if !session.bench_ids().contains(&champion_id) {
-                        warn!("[Sniper] 英雄已消失");
-                        break;
+                    if session.bench_ids().contains(&champion_id) {
+                        missing_bench = 0;
+                    } else {
+                        missing_bench += 1;
+                        if missing_bench >= 2 {
+                            warn!("[Sniper] 英雄已消失");
+                            break;
+                        }
                     }
                 }
             }
@@ -79,9 +86,14 @@ impl SniperService {
                             info!("[Sniper] 成功抢到英雄！");
                             break;
                         }
-                        if !session.bench_ids().contains(&champion_id) {
-                            warn!("[Sniper] 英雄已消失");
-                            break;
+                        if session.bench_ids().contains(&champion_id) {
+                            missing_bench = 0;
+                        } else {
+                            missing_bench += 1;
+                            if missing_bench >= 2 {
+                                warn!("[Sniper] 英雄已消失");
+                                break;
+                            }
                         }
                     }
                 }
@@ -95,18 +107,30 @@ impl SniperService {
             // 3. 兜底检查状态
             match api.get_champ_select_session_typed().await {
                 Ok(session) => {
+                    poll_errors = 0;
                     if session.local_player().and_then(|player| player.champion_id)
                         == Some(champion_id)
                     {
                         info!("[Sniper] 成功抢到英雄！");
                         break;
                     }
-                    if !session.bench_ids().contains(&champion_id) {
-                        warn!("[Sniper] 英雄已消失");
+                    if session.bench_ids().contains(&champion_id) {
+                        missing_bench = 0;
+                    } else {
+                        missing_bench += 1;
+                        if missing_bench >= 2 {
+                            warn!("[Sniper] 英雄已消失");
+                            break;
+                        }
+                    }
+                }
+                Err(_) => {
+                    poll_errors += 1;
+                    if poll_errors >= 3 {
+                        warn!("[Sniper] 连续读取选人会话失败，结束任务");
                         break;
                     }
                 }
-                Err(_) => break,
             }
         }
 
