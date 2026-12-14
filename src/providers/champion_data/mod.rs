@@ -6,6 +6,7 @@ pub mod opgg;
 pub mod qq101;
 pub mod service;
 
+pub(crate) use error::retry;
 pub use error::ChampionDataError;
 pub use model::{
     resolve_mode, resolve_source, AugmentStat, ChampionAugmentStat, ChampionDataMode,
