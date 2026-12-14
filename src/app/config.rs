@@ -53,7 +53,7 @@ pub struct AppConfig {
     pub champion_data_mode: ChampionDataMode,
     /// 英雄数据源。
     pub champion_data_source: ChampionDataSource,
-    /// 海克斯面板每列显示数量（1–30）。
+    /// 海克斯面板每种品质显示条数（1–30）。
     pub augment_per_column: usize,
     /// 内存超限自动热重载。
     pub memory_monitor: bool,
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(config.premade_threshold, 20, "组黑阈值上限为 20 场");
         assert_eq!(config.history_count, 5, "历史场次下限为 5 场");
         assert_eq!(config.memory_threshold_mb, 500, "内存阈值下限为 500 MB");
-        assert_eq!(config.augment_per_column, 30, "海克斯每列上限为 30");
+        assert_eq!(config.augment_per_column, 30, "海克斯每类上限为 30");
         assert_eq!(config.hud_style.title_font_size, 40, "标题字号上限为 40");
         assert_eq!(config.hud_style.score_font_size, 12, "评分字号下限为 12");
         assert_eq!(config.hud_style.line_height, 48, "行高上限为 48");

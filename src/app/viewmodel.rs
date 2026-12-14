@@ -217,8 +217,8 @@ pub struct ViewModel {
     pub augment_panel_visible: bool,
     /// 海克斯强化面板标题。
     pub augment_title: String,
-    /// 海克斯强化面板分列内容。
-    pub augment_columns: Vec<AugmentColumn>,
+    /// 海克斯强化面板当前品质的表格。
+    pub augment_table: Option<AugmentTable>,
     /// 海克斯强化面板状态/占位文本。
     pub augment_lines: Vec<HudRow>,
 
@@ -285,11 +285,39 @@ pub struct ScoreRow {
     pub champion_tier: Option<i64>,
 }
 
-/// 海克斯强化面板的一列（按稀有度分组）。
+/// 海克斯强化品质。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AugmentRarity {
+    Silver,
+    Gold,
+    Prismatic,
+}
+
+impl AugmentRarity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Silver => "银",
+            Self::Gold => "金",
+            Self::Prismatic => "彩",
+        }
+    }
+}
+
+/// 海克斯强化面板的一行。
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct AugmentColumn {
+pub struct AugmentRow {
+    pub name: String,
+    pub grade: String,
+    pub win_rate: Option<f64>,
+    pub strength: Option<i64>,
+    pub pick_rate: Option<f64>,
+}
+
+/// 海克斯强化面板当前品质的表格。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AugmentTable {
     pub rarity: String,
-    pub lines: Vec<String>,
+    pub rows: Vec<AugmentRow>,
 }
 
 /// 一方玩家的评分区。

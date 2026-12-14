@@ -22,7 +22,9 @@ use crate::app::ports::{UiPort, WindowPort};
 use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
-use crate::app::viewmodel::{HudFontRole, HudRow, HudRowKind, ScoreRow, ScoreSection, ViewModel};
+use crate::app::viewmodel::{
+    AugmentRarity, HudFontRole, HudRow, HudRowKind, ScoreRow, ScoreSection, ViewModel,
+};
 use crate::app::{augment_panel, handlers, last_match, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::dto::{ChampSelectSession, LcuNotification, ReadyCheckState};
@@ -65,7 +67,7 @@ pub struct MainLoop {
     static_data_loading: bool,
     champion_snapshot: Option<Arc<ChampionDataSnapshot>>,
     current_champion_id: Option<i64>,
-    augment_loading: bool,
+    augment_rarity: Option<AugmentRarity>,
     last_match_loaded: bool,
     #[cfg(debug_assertions)]
     last_match_data: Option<last_match::LastMatchData>,
@@ -143,7 +145,7 @@ impl MainLoop {
             static_data_loading: false,
             champion_snapshot: None,
             current_champion_id: None,
-            augment_loading: false,
+            augment_rarity: None,
             last_match_loaded: false,
             #[cfg(debug_assertions)]
             last_match_data: None,
@@ -236,7 +238,6 @@ impl MainLoop {
                     self.match_repository.invalidate_all();
                     self.champion_snapshot = None;
                     self.current_champion_id = None;
-                    self.augment_loading = false;
                     self.static_data_loading = false;
                     self.reset_scout_results();
                     if let Some(token) = self.lcu_token.take() {
@@ -263,8 +264,9 @@ impl MainLoop {
                     view_model.bench_champion_ids.clear();
                     view_model.bench_labels.clear();
                     view_model.augment_panel_visible = false;
-                    view_model.augment_columns.clear();
+                    view_model.augment_table = None;
                     view_model.augment_lines.clear();
+                    self.augment_rarity = None;
                     self.send_vm(view_model);
                 }
                 AppEvent::Lcu(notification) => {
@@ -299,8 +301,8 @@ impl MainLoop {
                 AppEvent::HotKeyF1 => {
                     self.toggle_hud1().await;
                 }
-                AppEvent::HotKeyF2 => {
-                    self.toggle_augment_panel().await;
+                AppEvent::HotKeyAugment(rarity) => {
+                    self.handle_augment_hotkey(rarity);
                 }
                 AppEvent::TimerFired { id, generation } => {
                     self.handle_timer_fired(id, generation).await;
@@ -369,17 +371,19 @@ impl MainLoop {
                 }
                 AppEvent::AugmentData {
                     champion_id,
+                    rarity,
                     title,
-                    columns,
+                    table,
                     message,
                 } => {
-                    if self.current_champion_id != Some(champion_id) {
+                    if self.current_champion_id != Some(champion_id)
+                        || self.augment_rarity != Some(rarity)
+                    {
                         return;
                     }
-                    self.augment_loading = false;
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.augment_title = title;
-                    view_model.augment_columns = columns;
+                    view_model.augment_table = table;
                     view_model.augment_lines = message.map_or_else(Vec::new, |message| {
                         vec![HudRow {
                             text: message,
@@ -578,10 +582,10 @@ impl MainLoop {
 
         if phase != gameflow::IN_PROGRESS {
             view_model.augment_panel_visible = false;
-            view_model.augment_columns.clear();
+            view_model.augment_table = None;
             view_model.augment_lines.clear();
             view_model.augment_title.clear();
-            self.augment_loading = false;
+            self.augment_rarity = None;
         }
 
         self.apply_auto_gameflow_timers(&phase);
@@ -868,7 +872,7 @@ impl MainLoop {
         self.state.lock().cancel_pick_task();
         self.reset_scout_results();
         self.current_champion_id = None;
-        self.augment_loading = false;
+        self.augment_rarity = None;
         if self.last_match_data.is_none() {
             self.last_match_loaded = false;
         }
@@ -881,7 +885,7 @@ impl MainLoop {
         view_model.score_sections.clear();
         view_model.last_match_panel = None;
         view_model.augment_panel_visible = false;
-        view_model.augment_columns.clear();
+        view_model.augment_table = None;
         view_model.augment_lines.clear();
         view_model.bench_champion_ids.clear();
         view_model.bench_labels.clear();
@@ -1421,9 +1425,9 @@ impl MainLoop {
             return;
         }
         self.current_champion_id = champion_id;
-        self.augment_loading = false;
+        self.augment_rarity = None;
         let mut view_model = self.view_model_tx.borrow().clone();
-        view_model.augment_columns.clear();
+        view_model.augment_table = None;
         view_model.augment_lines.clear();
         view_model.augment_title.clear();
         view_model.augment_panel_visible = false;
@@ -1480,36 +1484,40 @@ impl MainLoop {
             .collect()
     }
 
-    async fn toggle_augment_panel(&mut self) {
-        let (visible, empty) = {
-            let view_model = self.view_model_tx.borrow();
-            (
-                view_model.augment_panel_visible,
-                view_model.augment_lines.is_empty(),
-            )
-        };
-        let next = !visible;
-        let mut view_model = self.view_model_tx.borrow().clone();
-        view_model.augment_panel_visible = next;
-        self.send_vm(view_model);
-
-        if next && empty && !self.augment_loading {
-            self.load_augment_panel();
+    fn handle_augment_hotkey(&mut self, rarity: AugmentRarity) {
+        let visible = self.view_model_tx.borrow().augment_panel_visible;
+        if visible && self.augment_rarity == Some(rarity) {
+            self.augment_rarity = None;
+            let mut view_model = self.view_model_tx.borrow().clone();
+            view_model.augment_panel_visible = false;
+            view_model.augment_table = None;
+            view_model.augment_lines.clear();
+            self.send_vm(view_model);
+            return;
         }
+
+        self.augment_rarity = Some(rarity);
+        let mut view_model = self.view_model_tx.borrow().clone();
+        view_model.augment_panel_visible = true;
+        view_model.augment_title = format!("[海克斯] · {}", rarity.label());
+        view_model.augment_table = None;
+        view_model.augment_lines.clear();
+        self.send_vm(view_model);
+        self.load_augment_panel(rarity);
     }
 
-    fn load_augment_panel(&mut self) {
+    fn load_augment_panel(&mut self, rarity: AugmentRarity) {
         let Some(api) = self.api.clone() else {
             return;
         };
-        let (source, per_column) = {
+        let (source, count) = {
             let config = self.config.lock();
             (config.champion_data_source, config.augment_per_column)
         };
         let Some(champion_id) = self.current_champion_id else {
             let mut view_model = self.view_model_tx.borrow().clone();
-            view_model.augment_title = "[海克斯]".to_string();
-            view_model.augment_columns.clear();
+            view_model.augment_title = format!("[海克斯] · {}", rarity.label());
+            view_model.augment_table = None;
             view_model.augment_lines = vec![HudRow {
                 text: "未获取到当前英雄".to_string(),
                 kind: HudRowKind::Augment,
@@ -1518,25 +1526,26 @@ impl MainLoop {
             self.send_vm(view_model);
             return;
         };
-        self.augment_loading = true;
         let champion_data = self.champion_data.clone();
         let static_data = self.static_data.clone();
         let event_tx = self.event_tx.clone();
         self.tasks.spawn(async move {
-            let (title, columns, message) = augment_panel::load(
+            let (title, table, message) = augment_panel::load(
                 &api,
                 &champion_data,
                 &static_data,
                 champion_id,
                 source,
-                per_column,
+                rarity,
+                count,
             )
             .await;
             let _ = event_tx
                 .send(AppEvent::AugmentData {
                     champion_id,
+                    rarity,
                     title,
-                    columns,
+                    table,
                     message,
                 })
                 .await;

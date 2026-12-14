@@ -14,7 +14,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F2};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F10, VK_F11, VK_F12};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW,
@@ -31,7 +31,7 @@ use crate::win::renderer::HudRenderer;
 use crate::win::{events, hud1, hud2, tray, winapi};
 use lol_lcu_core::app::event::AppEvent;
 use lol_lcu_core::app::ports::UiPort;
-use lol_lcu_core::app::viewmodel::ViewModel;
+use lol_lcu_core::app::viewmodel::{AugmentRarity, ViewModel};
 
 pub const WM_VM_UPDATED: u32 = WM_USER + 101;
 pub const WM_VM_SHUTDOWN: u32 = WM_USER + 102;
@@ -347,7 +347,7 @@ fn overlay_message_loop(
                 || state.view_model.hud1_title != new_view_model.hud1_title
                 || state.view_model.score_sections != new_view_model.score_sections
                 || state.view_model.last_match_panel != new_view_model.last_match_panel
-                || state.view_model.augment_columns != new_view_model.augment_columns
+                || state.view_model.augment_table != new_view_model.augment_table
                 || state.view_model.augment_lines != new_view_model.augment_lines
                 || state.view_model.augment_title != new_view_model.augment_title
             {
@@ -478,14 +478,22 @@ unsafe extern "system" fn low_level_keyboard_proc(
     unsafe {
         if code == HC_ACTION as i32 && wparam.0 as u32 == WM_KEYDOWN {
             let keyboard = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-            if keyboard.vkCode == VK_F1.0 as u32 {
-                if let Some(sender) = HOOK_TX.get() {
-                    events::try_send(sender, AppEvent::HotKeyF1);
+            let hotkey = match keyboard.vkCode {
+                code if code == VK_F1.0 as u32 => Some(AppEvent::HotKeyF1),
+                code if code == VK_F10.0 as u32 => {
+                    Some(AppEvent::HotKeyAugment(AugmentRarity::Silver))
                 }
-            }
-            if keyboard.vkCode == VK_F2.0 as u32 {
+                code if code == VK_F11.0 as u32 => {
+                    Some(AppEvent::HotKeyAugment(AugmentRarity::Gold))
+                }
+                code if code == VK_F12.0 as u32 => {
+                    Some(AppEvent::HotKeyAugment(AugmentRarity::Prismatic))
+                }
+                _ => None,
+            };
+            if let Some(event) = hotkey {
                 if let Some(sender) = HOOK_TX.get() {
-                    events::try_send(sender, AppEvent::HotKeyF2);
+                    events::try_send(sender, event);
                 }
             }
         }

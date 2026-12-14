@@ -142,14 +142,20 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
             );
         }
 
-        // 海克斯强化面板（右侧，彩/金/银三列）
+        // 海克斯强化面板（右侧表格）
         if view_model.augment_panel_visible {
-            const COLUMN_WIDTH: i32 = 200;
-            const COLUMN_GAP: i32 = 12;
+            const NAME_W: i32 = 240;
+            const GRADE_X: i32 = 250;
+            const GRADE_W: i32 = 60;
+            const WIN_X: i32 = 320;
+            const WIN_W: i32 = 80;
+            const STR_X: i32 = 410;
+            const STR_W: i32 = 80;
+            const POP_X: i32 = 500;
+            const POP_W: i32 = 90;
+            const PANEL_WIDTH: i32 = POP_X + POP_W;
 
-            let column_count = view_model.augment_columns.len().max(1) as i32;
-            let panel_width = column_count * COLUMN_WIDTH + (column_count - 1) * COLUMN_GAP;
-            let panel_x = (window_width - panel_width - 20).max(x);
+            let panel_x = (window_width - PANEL_WIDTH - 20).max(x);
             let mut panel_y = theme::HUD1_Y;
             if !view_model.augment_title.is_empty() {
                 let old_font = SelectObject(memory_dc, font);
@@ -165,7 +171,98 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 panel_y += view_model.hud_style.title_height();
             }
 
-            if view_model.augment_columns.is_empty() {
+            if let Some(table) = &view_model.augment_table {
+                let text_color = theme::row_color(&HudRowKind::Augment, &view_model.hud_style);
+                let header_color = augment_rarity_color(&table.rarity);
+                let old_font = SelectObject(memory_dc, font);
+                for (column, width, label, align) in [
+                    (0, NAME_W, "名称", CellAlign::Left),
+                    (GRADE_X, GRADE_W, "评级", CellAlign::Left),
+                    (WIN_X, WIN_W, "胜率", CellAlign::Right),
+                    (STR_X, STR_W, "强度", CellAlign::Right),
+                    (POP_X, POP_W, "受欢迎度", CellAlign::Right),
+                ] {
+                    draw_cell(
+                        memory_dc,
+                        label,
+                        panel_x + column,
+                        panel_y,
+                        width,
+                        align,
+                        header_color,
+                        outline_pen,
+                    );
+                }
+                let mut row_y = panel_y + view_model.hud_style.line_height;
+                for row in &table.rows {
+                    draw_cell(
+                        memory_dc,
+                        &row.name,
+                        panel_x,
+                        row_y,
+                        NAME_W,
+                        CellAlign::Left,
+                        text_color,
+                        outline_pen,
+                    );
+                    let grade = if row.grade.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        format!("[{}]", row.grade)
+                    };
+                    draw_cell(
+                        memory_dc,
+                        &grade,
+                        panel_x + GRADE_X,
+                        row_y,
+                        GRADE_W,
+                        CellAlign::Left,
+                        text_color,
+                        outline_pen,
+                    );
+                    let win_rate = row
+                        .win_rate
+                        .map_or_else(|| "-".to_owned(), |rate| format!("{:.0}%", rate * 100.0));
+                    draw_cell(
+                        memory_dc,
+                        &win_rate,
+                        panel_x + WIN_X,
+                        row_y,
+                        WIN_W,
+                        CellAlign::Right,
+                        text_color,
+                        outline_pen,
+                    );
+                    let strength = row
+                        .strength
+                        .map_or_else(|| "-".to_owned(), |tier| format!("T{tier}"));
+                    draw_cell(
+                        memory_dc,
+                        &strength,
+                        panel_x + STR_X,
+                        row_y,
+                        STR_W,
+                        CellAlign::Right,
+                        text_color,
+                        outline_pen,
+                    );
+                    let pick_rate = row
+                        .pick_rate
+                        .map_or_else(|| "-".to_owned(), |rate| format!("{:.0}%", rate * 100.0));
+                    draw_cell(
+                        memory_dc,
+                        &pick_rate,
+                        panel_x + POP_X,
+                        row_y,
+                        POP_W,
+                        CellAlign::Right,
+                        text_color,
+                        outline_pen,
+                    );
+                    row_y += view_model.hud_style.line_height;
+                }
+                SelectObject(memory_dc, old_font);
+            } else {
                 for row in &view_model.augment_lines {
                     let color = theme::row_color(&row.kind, &view_model.hud_style);
                     let old_font = SelectObject(memory_dc, font);
@@ -180,37 +277,6 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                     SelectObject(memory_dc, old_font);
                     panel_y += view_model.hud_style.line_height;
                 }
-            } else {
-                let text_color = theme::row_color(&HudRowKind::Augment, &view_model.hud_style);
-                let old_font = SelectObject(memory_dc, font);
-                for (index, column) in view_model.augment_columns.iter().enumerate() {
-                    let column_x = panel_x + index as i32 * (COLUMN_WIDTH + COLUMN_GAP);
-                    draw_cell(
-                        memory_dc,
-                        &column.rarity,
-                        column_x,
-                        panel_y,
-                        COLUMN_WIDTH,
-                        CellAlign::Left,
-                        augment_rarity_color(&column.rarity),
-                        outline_pen,
-                    );
-                    let mut row_y = panel_y + view_model.hud_style.line_height;
-                    for line in &column.lines {
-                        draw_cell(
-                            memory_dc,
-                            line,
-                            column_x,
-                            row_y,
-                            COLUMN_WIDTH,
-                            CellAlign::Left,
-                            text_color,
-                            outline_pen,
-                        );
-                        row_y += view_model.hud_style.line_height;
-                    }
-                }
-                SelectObject(memory_dc, old_font);
             }
         }
 

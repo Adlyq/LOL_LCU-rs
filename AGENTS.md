@@ -5,7 +5,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 ## 产品优先级
 
 - 优先保证海克斯大乱斗与极地大乱斗的体验；排位、匹配相关功能降低权重，仅在顺手时修正或补全。
-- 海克斯候选自动识别方案待定，仅记录；当前使用 F2 手动面板，不引入 OCR 依赖。
+- 海克斯候选自动识别方案待定，仅记录；当前使用 F10/F11/F12 手动面板（银/金/彩互斥切换），不引入 OCR 依赖。
 
 ## 构建与验证
 
@@ -34,12 +34,12 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。
 - 英雄胜率/梯度来自 `src/providers`：国服区服走 QQ101，外服走 OP.GG，按 `gameData.queue.gameMode` 选模式（`CLASSIC`→排位、`ARAM`→大乱斗、`KIWI`→海克斯大乱斗）；LCU 未给出 `gameMode` 时用 `champion_data_mode` 兜底。QQ101 的大乱斗/海克斯榜只给排名，梯度按排名百分位折算 T1–T5。
 - 网络数据缓存：`MatchRepository` 由 `MainLoop` 持有并跨 Scout 复用，战绩 TTL 2 分钟、对局详情 15 分钟，`EndOfGame`/断线失效；英雄与静态数据分别缓存 10 分钟/1 小时，带并发去重与指数退避重试。
-- 海克斯三选一候选没有本地 LCU 接口，现有项目都靠屏幕 OCR 识别；本项目的 F2 面板只读取英雄强化统计，不读取当前候选。
+- 海克斯三选一候选没有本地 LCU 接口，现有项目都靠屏幕 OCR 识别；本项目的海克斯面板只读取英雄强化统计，不读取当前候选。
 
 ## UI 细节
 
 - HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
-- HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F2 切换海克斯面板。
+- HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F10/F11/F12 分别切换银/金/彩海克斯面板（互斥，再按隐藏）。
 - HUD 字体大小与配色通过托盘右键菜单修改，写入 `%APPDATA%\lol-lcu\config.toml` 的 `hud_style`；UI 线程在 `ViewModel.hud_style` 变化时重建字体并重绘。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。

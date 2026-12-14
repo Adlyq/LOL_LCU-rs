@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use crate::app::last_match::LastMatchData;
-use crate::app::viewmodel::{AugmentColumn, HudFontRole, HudPalettePreset, HudRow, ScoreRow};
+use crate::app::viewmodel::{
+    AugmentRarity, AugmentTable, HudFontRole, HudPalettePreset, HudRow, ScoreRow,
+};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
 use crate::providers::champion_data::ChampionDataSnapshot;
@@ -32,8 +34,8 @@ pub enum AppEvent {
     /// 全局快捷键 F1。
     HotKeyF1,
 
-    /// 全局快捷键 F2。
-    HotKeyF2,
+    /// 全局快捷键 F10/F11/F12：银/金/彩强化面板。
+    HotKeyAugment(AugmentRarity),
 
     /// 定时器到期。
     TimerFired { id: TimerId, generation: u64 },
@@ -67,8 +69,9 @@ pub enum AppEvent {
     /// 海克斯强化面板内容。
     AugmentData {
         champion_id: i64,
+        rarity: AugmentRarity,
         title: String,
-        columns: Vec<AugmentColumn>,
+        table: Option<AugmentTable>,
         message: Option<String>,
     },
 
