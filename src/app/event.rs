@@ -1,7 +1,7 @@
 //! 事件总线：所有输入统一转成 `AppEvent` 交给 `MainLoop`。
 
 use crate::lcu::api::LcuClient;
-use crate::lcu::websocket::LcuEvent;
+use crate::lcu::dto::LcuNotification;
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -11,8 +11,8 @@ pub enum AppEvent {
     /// LCU 已断开。
     LcuDisconnected,
 
-    /// 原始 LCU WebSocket 事件。
-    LcuEvent(LcuEvent),
+    /// 解析后的 LCU 通知。
+    Lcu(LcuNotification),
 
     /// 托盘菜单动作。
     TrayAction(TrayAction),

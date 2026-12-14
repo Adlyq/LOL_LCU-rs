@@ -2,10 +2,9 @@
 //!
 //! 架构：
 //! - `WsLoop` 持有一个 `tokio::sync::broadcast` channel。
-//! - `spawn_ws_loop()` 在后台任务中读取 WebSocket 消息，过滤后广播 `LcuEvent`。
+//! - `spawn_ws_loop()` 在后台任务中读取 WebSocket 消息，解析为 `LcuNotification` 后广播。
 
 use native_tls::TlsConnector;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -18,23 +17,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 
 use super::connection::LcuCredentials;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LcuEvent {
-    pub uri: String,
-    #[serde(rename = "data")]
-    pub payload: Value,
-    #[serde(rename = "eventType")]
-    pub event_type: String,
-}
+use crate::lcu::dto::LcuNotification;
 
 pub struct WsHandle {
-    pub tx: broadcast::Sender<LcuEvent>,
+    pub tx: broadcast::Sender<LcuNotification>,
     _task: JoinHandle<()>,
 }
 
 impl WsHandle {
-    pub fn subscribe(&self) -> broadcast::Receiver<LcuEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<LcuNotification> {
         self.tx.subscribe()
     }
 }
@@ -103,20 +94,22 @@ pub async fn spawn_ws_loop(
             match message {
                 Ok(Message::Text(text)) => {
                     trace!("WS 原始消息: {}", text);
-                    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&text) {
-                        if arr.len() >= 3 && arr[0] == 8 && arr[1] == "OnJsonApiEvent" {
-                            if let Ok(event) = serde_json::from_value::<LcuEvent>(arr[2].clone()) {
-                                // 仅广播我们感兴趣的事件以减少总线压力
-                                let uri = &event.uri;
-                                if uri.contains("gameflow")
-                                    || uri.contains("champ-select")
-                                    || uri.contains("ready-check")
-                                    || uri.contains("lobby")
-                                {
-                                    debug!("WS 广播事件: {} ({})", uri, event.event_type);
-                                    let _ = tx_c.send(event);
-                                }
-                            }
+                    if let Ok(Value::Array(array)) = serde_json::from_str::<Value>(&text) {
+                        if array.len() < 3 || array[0] != 8 || array[1] != "OnJsonApiEvent" {
+                            continue;
+                        }
+                        let Some(raw_event) = array[2].as_object() else {
+                            continue;
+                        };
+                        let Some(uri) = raw_event.get("uri").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some(payload) = raw_event.get("data") else {
+                            continue;
+                        };
+                        if let Some(notification) = LcuNotification::parse(uri, payload.clone()) {
+                            debug!("WS 广播通知: {uri}");
+                            let _ = tx_c.send(notification);
                         }
                     }
                 }

@@ -15,7 +15,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - 单一事件总线：LCU WebSocket、托盘菜单、HUD2 点击、F1 热键、定时器到期全部转成 `AppEvent`（`src/app/event.rs`）送进 `MainLoop`（`src/app/main_loop.rs`）。`MainLoop` 是 `RuntimeState` 的唯一写者，处理完把新的 `ViewModel` 快照发到 `tokio::sync::watch`（`src/app/viewmodel.rs`）。
 - UI 跑在一个独立的 `std::thread`（`src/win/overlay.rs`）：HUD1、HUD2、托盘的窗口类注册、窗口创建、GDI 绘制和消息泵都在这个线程内。跨线程只能用 `OverlaySender::wake_up()`（`PostMessageW(WM_VM_UPDATED)`）唤醒重绘；`SendHwnd` 的 `unsafe impl Send/Sync` 只为这种用法存在，不要把这些 HWND 交给 tokio 任务直接操作。
 - 改行为 = 新增 `AppEvent` 变体 + `MainLoop::run` 分支 + `ViewModel` 字段。UI 代码只按快照画图，不判断业务状态，也不直接发网络请求。
-- 新增 LCU WebSocket 事件要同时改两处：`src/lcu/websocket.rs` 里的 URI 白名单过滤，和 `MainLoop::handle_lcu_event` 的 match。只改后者永远收不到事件。
+- 新增 LCU WebSocket 事件：在 `lcu::dto::LcuNotification::parse` 增加 URI 解析，并在 `MainLoop::handle_lcu_event` 增加分支；`websocket.rs` 不再维护 URI 白名单。
 - `src/lcu/api/*` 只做单次 HTTP 调用和反序列化，重试与状态判断放在 `app` 层；阶段字符串用 `lcu::api::gameflow` 里的常量，不要写字面量。
 - 长循环一律带 `CancellationToken`（`app/tasks.rs`、`app/scout.rs`、`app/sniper.rs`），由 `MainLoop` 在阶段切换/退出时 cancel；不要用 `AbortHandle` 或裸 loop。
 - 错误处理：应用层 `anyhow::Result`，模块/API 层 `thiserror`（`LcuApiError`）；共享状态用 `parking_lot::Mutex`；日志用 `tracing`。

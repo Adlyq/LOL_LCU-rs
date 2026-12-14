@@ -1,0 +1,182 @@
+//! LCU JSON 的边界类型：在 WS/API 入口解析，领域层只消费这些类型。
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// WebSocket / 初始同步产生的领域通知。
+#[derive(Debug, Clone)]
+pub enum LcuNotification {
+    /// 游戏流程阶段，如 `ChampSelect`。
+    GameflowPhase(String),
+    /// 选人会话快照。
+    ChampSelect(ChampSelectSession),
+    /// 就绪检查状态。
+    ReadyCheck(ReadyCheckState),
+}
+
+impl LcuNotification {
+    /// 按 URI 解析 LCU JSON；不关心或无法解析时返回 `None`。
+    pub fn parse(uri: &str, payload: Value) -> Option<Self> {
+        match uri {
+            "/lol-gameflow/v1/gameflow-phase" => payload
+                .as_str()
+                .map(|phase| Self::GameflowPhase(phase.to_owned())),
+            "/lol-champ-select/v1/session" => {
+                serde_json::from_value(payload).ok().map(Self::ChampSelect)
+            }
+            "/lol-matchmaking/v1/ready-check" => {
+                serde_json::from_value(payload).ok().map(Self::ReadyCheck)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// 就绪检查的最小快照。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReadyCheckState {
+    pub state: String,
+}
+
+/// 选人会话快照。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChampSelectSession {
+    pub my_team: Vec<ChampSelectPlayer>,
+    pub their_team: Vec<ChampSelectPlayer>,
+    pub local_player_cell_id: Option<i64>,
+    pub bench_champion_ids: Vec<i64>,
+    pub bench_champions: Vec<BenchChampion>,
+}
+
+impl ChampSelectSession {
+    /// 板凳席英雄 ID；优先使用 `benchChampionIds`，否则读 `benchChampions`。
+    pub fn bench_ids(&self) -> Vec<i64> {
+        if !self.bench_champion_ids.is_empty() {
+            return self.bench_champion_ids.clone();
+        }
+        self.bench_champions
+            .iter()
+            .filter_map(|champion| champion.champion_id)
+            .collect()
+    }
+
+    /// 本地玩家。
+    pub fn local_player(&self) -> Option<&ChampSelectPlayer> {
+        let cell_id = self.local_player_cell_id?;
+        self.my_team
+            .iter()
+            .find(|player| player.cell_id == Some(cell_id))
+    }
+}
+
+/// 选人会话中的玩家。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChampSelectPlayer {
+    pub puuid: Option<String>,
+    pub summoner_id: Option<i64>,
+    pub game_name: Option<String>,
+    pub tag_line: Option<String>,
+    pub display_name: Option<String>,
+    pub summoner_name: Option<String>,
+    pub champion_id: Option<i64>,
+    pub team: Option<u32>,
+    pub cell_id: Option<i64>,
+}
+
+/// 板凳席英雄。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BenchChampion {
+    pub champion_id: Option<i64>,
+}
+
+/// 游戏进行中的会话；`gameData` 存在时优先使用它。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameflowSession {
+    pub game_data: Option<GameData>,
+    #[serde(flatten)]
+    pub root: GameData,
+}
+
+impl GameflowSession {
+    /// 返回实际的游戏数据（兼容 `gameData` 嵌套与根节点两种结构）。
+    pub fn data(&self) -> &GameData {
+        self.game_data.as_ref().unwrap_or(&self.root)
+    }
+}
+
+/// 游戏数据中的双方与参与者。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameData {
+    pub team_one: Vec<GameflowPlayer>,
+    pub team_two: Vec<GameflowPlayer>,
+    pub my_team: Vec<GameflowPlayer>,
+    pub their_team: Vec<GameflowPlayer>,
+    pub participants: Vec<GameflowPlayer>,
+    pub local_player: Option<GameflowPlayer>,
+}
+
+/// 游戏进行中的玩家。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameflowPlayer {
+    pub puuid: Option<String>,
+    pub summoner_id: Option<i64>,
+    pub game_name: Option<String>,
+    pub tag_line: Option<String>,
+    pub display_name: Option<String>,
+    pub champion_id: Option<i64>,
+    pub team_id: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::LcuNotification;
+
+    #[test]
+    fn parses_champ_select_notification() {
+        let payload = json!({
+            "myTeam": [
+                {
+                    "puuid": "mine",
+                    "gameName": "Blue",
+                    "tagLine": "001",
+                    "team": 100,
+                    "cellId": 0,
+                    "championId": 5
+                }
+            ],
+            "theirTeam": [],
+            "localPlayerCellId": 0,
+            "benchChampionIds": [5, 6]
+        });
+
+        let notification = LcuNotification::parse("/lol-champ-select/v1/session", payload)
+            .expect("选人会话应能解析");
+        let LcuNotification::ChampSelect(session) = notification else {
+            panic!("应解析为 ChampSelect");
+        };
+
+        assert_eq!(session.bench_ids(), vec![5, 6], "应读取 benchChampionIds");
+        assert_eq!(
+            session.local_player().and_then(|player| player.champion_id),
+            Some(5),
+            "应能按 localPlayerCellId 找到本地玩家"
+        );
+    }
+
+    #[test]
+    fn ignores_unrelated_uri() {
+        assert!(
+            LcuNotification::parse("/lol-summoner/v1/current-summoner", json!({})).is_none(),
+            "不关心的 URI 应返回 None"
+        );
+    }
+}

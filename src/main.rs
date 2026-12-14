@@ -12,7 +12,6 @@ use std::process;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -31,8 +30,8 @@ use lol_lcu_core::app::ports::{UiPort, WindowPort};
 use lol_lcu_core::app::viewmodel::ViewModel;
 use lol_lcu_core::app::{config, state};
 use lol_lcu_core::lcu::api::LcuClient;
-use lol_lcu_core::lcu::connection;
-use lol_lcu_core::lcu::websocket::{self, LcuEvent};
+use lol_lcu_core::lcu::dto::LcuNotification;
+use lol_lcu_core::lcu::{connection, websocket};
 use lol_lcu_core::logging;
 
 // ── 单实例守卫 ───────────────────────────────────────────────────
@@ -224,7 +223,7 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>, shutdown: Can
                     event = ws_receiver.recv() => match event {
                         Ok(event) => {
                             if websocket_event_sender
-                                .send(AppEvent::LcuEvent(event))
+                                .send(AppEvent::Lcu(event))
                                 .await
                                 .is_err()
                             {
@@ -246,11 +245,7 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>, shutdown: Can
         if let Ok(phase) = phase {
             info!("同步初始游戏阶段: {}", phase);
             let _ = event_tx
-                .send(AppEvent::LcuEvent(LcuEvent {
-                    uri: "/lol-gameflow/v1/gameflow-phase".to_string(),
-                    payload: Value::String(phase),
-                    event_type: "Update".to_string(),
-                }))
+                .send(AppEvent::Lcu(LcuNotification::GameflowPhase(phase)))
                 .await;
         }
 

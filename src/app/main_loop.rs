@@ -1,7 +1,6 @@
 //! 核心事件循环：唯一的业务决策与 `RuntimeState` 写入点。
 
 use parking_lot::Mutex;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +19,7 @@ use crate::app::state::{ActivePick, RuntimeState};
 use crate::app::viewmodel::{HudRow, HudRowKind, ViewModel};
 use crate::app::{handlers, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
-use crate::lcu::websocket::LcuEvent;
+use crate::lcu::dto::{ChampSelectSession, LcuNotification, ReadyCheckState};
 
 #[derive(Debug, Clone)]
 struct ScoreLine {
@@ -200,8 +199,8 @@ impl MainLoop {
                     view_model.bench_champion_ids.clear();
                     self.send_vm(view_model);
                 }
-                AppEvent::LcuEvent(lcu_event) => {
-                    self.handle_lcu_event(lcu_event).await;
+                AppEvent::Lcu(notification) => {
+                    self.handle_lcu_event(notification).await;
                 }
                 AppEvent::TrayAction(action) => {
                     self.handle_tray_action(action).await;
@@ -292,20 +291,13 @@ impl MainLoop {
         self.their_scores.clear();
     }
 
-    async fn handle_lcu_event(&mut self, event: LcuEvent) {
-        match event.uri.as_str() {
-            "/lol-gameflow/v1/gameflow-phase" => {
-                if let Some(phase) = event.payload.as_str() {
-                    self.handle_phase_changed(phase.to_string()).await;
-                }
+    async fn handle_lcu_event(&mut self, notification: LcuNotification) {
+        match notification {
+            LcuNotification::GameflowPhase(phase) => self.handle_phase_changed(phase).await,
+            LcuNotification::ChampSelect(session) => self.handle_session_updated(session).await,
+            LcuNotification::ReadyCheck(ready_check) => {
+                self.handle_ready_check(ready_check).await;
             }
-            "/lol-champ-select/v1/session" => {
-                self.handle_session_updated(event.payload).await;
-            }
-            "/lol-matchmaking/v1/ready-check" => {
-                self.handle_ready_check(event.payload).await;
-            }
-            _ => {}
         }
     }
 
@@ -382,11 +374,8 @@ impl MainLoop {
         self.send_vm(view_model);
     }
 
-    async fn handle_ready_check(&mut self, payload: Value) {
-        let Some(state) = payload.get("state").and_then(|v| v.as_str()) else {
-            return;
-        };
-        if state != "InProgress" {
+    async fn handle_ready_check(&mut self, ready_check: ReadyCheckState) {
+        if ready_check.state != "InProgress" {
             self.cancel_accept();
             return;
         }
@@ -413,8 +402,8 @@ impl MainLoop {
         }
     }
 
-    async fn handle_session_updated(&mut self, session: Value) {
-        let bench = LcuClient::extract_bench_champion_ids(&session);
+    async fn handle_session_updated(&mut self, session: ChampSelectSession) {
+        let bench = session.bench_ids();
         let (bench_changed, pick_canceled) = {
             let mut state = self.state.lock();
             let bench_changed = state.current_bench_ids != bench;
@@ -640,7 +629,7 @@ impl MainLoop {
         }
     }
 
-    async fn start_champ_select_scout(&mut self, session: Value) {
+    async fn start_champ_select_scout(&mut self, session: ChampSelectSession) {
         if let (Some(api), true) = (&self.api, self.config.lock().premade_champ_select) {
             if let Some(token) = self.scout_token.take() {
                 token.cancel();

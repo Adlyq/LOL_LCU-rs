@@ -1,7 +1,7 @@
 //! 游戏阶段与客户端控制接口。
 
 use crate::lcu::api::{LcuApiError, LcuClient};
-use serde_json::Value;
+use crate::lcu::dto::GameflowSession;
 
 /// 游戏流程阶段字符串常量。
 pub const NONE: &str = "None";
@@ -24,8 +24,9 @@ impl LcuClient {
         Ok(v.as_str().unwrap_or("None").to_owned())
     }
 
-    pub async fn get_gameflow_session(&self) -> Result<Value, LcuApiError> {
-        self.get_json("/lol-gameflow/v1/session").await
+    pub async fn get_gameflow_session(&self) -> Result<GameflowSession, LcuApiError> {
+        let value = self.get_json("/lol-gameflow/v1/session").await?;
+        serde_json::from_value(value).map_err(LcuApiError::from)
     }
 
     /// 获取 Riot 客户端缩放比例。

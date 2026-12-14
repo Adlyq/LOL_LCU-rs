@@ -1,12 +1,19 @@
 //! 选人阶段相关接口。
 
 use crate::lcu::api::{LcuApiError, LcuClient};
+use crate::lcu::dto::ChampSelectSession;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 impl LcuClient {
     pub async fn get_champ_select_session(&self) -> Result<Value, LcuApiError> {
         self.get_json("/lol-champ-select/v1/session").await
+    }
+
+    /// 获取解析后的选人会话。
+    pub async fn get_champ_select_session_typed(&self) -> Result<ChampSelectSession, LcuApiError> {
+        let value = self.get_champ_select_session().await?;
+        serde_json::from_value(value).map_err(LcuApiError::from)
     }
 
     pub async fn get_pickable_champion_ids(&self) -> Result<Vec<i64>, LcuApiError> {
