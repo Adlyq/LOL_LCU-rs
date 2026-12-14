@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
-use tracing::{info, trace};
+use tracing::info;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -268,7 +268,7 @@ fn overlay_message_loop(
             force_sync = true;
 
             #[cfg(debug_assertions)]
-            trace!("Overlay: VM 更新处理耗时: {:?}", start.elapsed());
+            tracing::trace!("Overlay: VM 更新处理耗时: {:?}", start.elapsed());
         }
 
         // 窗口对齐逻辑 (频率限制，但 force_sync 时立即执行)
