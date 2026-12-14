@@ -1,0 +1,39 @@
+# AGENTS.md
+
+Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP + WebSocket 驱动自动接受、跳过点赞、选人分析与抢英雄；UI 是纯 Win32 透明覆盖层加系统托盘。功能、架构与参考资料见 `README.md`。
+
+## 构建与验证
+
+- `.cargo/config.toml` 固定 `target = "x86_64-pc-windows-msvc"`，所以 Linux 上裸跑 `cargo check` / `cargo build` 会直接失败。本地验证用交叉目标：`cargo check --target x86_64-pc-windows-gnu`；装了 mingw-w64 时 `cargo build --target x86_64-pc-windows-gnu` 也能产出可执行文件。
+- 包名是 `rust_app`，二进制是 `lol_lcu`（`[[bin]]`），产物在 `target/<target>/<profile>/lol_lcu.exe`。
+- 仓库没有任何测试用例（`cargo test` 无可跑内容），也没有可离线复现的运行路径。运行时行为只能在 Windows + 已登录的 LeagueClient 上手动验证；日志只输出到控制台，`RUST_LOG=debug` 才有细节，`trace` 会打 WS 原始报文。
+- CI 只在推送 `v*` tag 时用 windows-latest 构建 msvc release 并上传 exe（`.github/workflows/release.yml`），没有 PR 阶段的 check / lint / test 任务。
+- `cargo clippy --target x86_64-pc-windows-gnu` 当前有 6 个既有 warning（rustc 编译本身 0 warning），不要把既有 warning 当成自己的回归。
+
+## 架构约束
+
+- 单一事件总线：LCU WebSocket、托盘菜单、HUD2 点击、F1 热键、每秒 `Tick` 全部转成 `AppEvent`（`src/app/event.rs`）送进 `MainLoop`（`src/app/main_loop.rs`）。`MainLoop` 是 `RuntimeState` 的唯一写者，处理完把新的 `ViewModel` 快照发到 `tokio::sync::watch`（`src/app/viewmodel.rs`）。
+- UI 跑在一个独立的 `std::thread`（`src/win/overlay.rs`）：HUD1、HUD2、托盘的窗口类注册、窗口创建、GDI 绘制和消息泵都在这个线程内。跨线程只能用 `OverlaySender::wake_up()`（`PostMessageW(WM_VM_UPDATED)`）唤醒重绘；`SendHwnd` 的 `unsafe impl Send/Sync` 只为这种用法存在，不要把这些 HWND 交给 tokio 任务直接操作。
+- 改行为 = 新增 `AppEvent` 变体 + `MainLoop::run` 分支 + `ViewModel` 字段。UI 代码只按快照画图，不判断业务状态，也不直接发网络请求。
+- 新增 LCU WebSocket 事件要同时改两处：`src/lcu/websocket.rs` 里的 URI 白名单过滤，和 `MainLoop::handle_lcu_event` 的 match。只改后者永远收不到事件。
+- `src/lcu/api/*` 只做单次 HTTP 调用和反序列化，重试与状态判断放在 `app` 层；阶段字符串用 `lcu::api::gameflow` 里的常量，不要写字面量。
+- 长循环一律带 `CancellationToken`（`app/tasks.rs`、`app/scout.rs`、`app/sniper.rs`），由 `MainLoop` 在阶段切换/退出时 cancel；不要用 `AbortHandle` 或裸 loop。
+- 错误处理：应用层 `anyhow::Result`，模块/API 层 `thiserror`（`LcuApiError`）；共享状态用 `parking_lot::Mutex`；日志用 `tracing`。
+
+## 运行环境事实
+
+- 凭据来自扫描 `LeagueClient*.exe` 进程命令行里的 `--app-port` 与 `--remoting-auth-token`；认证头固定 `Basic base64("riot:<token>")`；所有请求走 `https://127.0.0.1:<port>` 并忽略自签名证书（`native-tls`）。不要收紧 TLS 校验或换 TLS 后端——会直接连不上。
+- 配置在 `%APPDATA%\lol-lcu\config.json`，`AppConfig` 带 `#[serde(default)]`，加字段可向后兼容。注意 `auto_accept_delay_secs` 和 `opacity` 目前没有任何代码读取：接受倒计时在 `MainLoop` 里写死 2 秒。
+- 单实例靠 `Global\LOL_LCU_SingleInstance` mutex：已有实例在跑时新进程退出（release 弹 MessageBox，debug 打印一行），排查“双击没反应”先看这个。
+- release 构建是 `windows_subsystem = "windows"`，没有自己的控制台，只能通过 `AttachConsole` 继承启动它的终端；要看日志就跑 debug 构建。
+- 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。
+
+## UI 细节
+
+- HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
+- HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
+- HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。
+
+## 约定
+
+- 注释、日志、提交信息用中文；提交前缀沿用 `feat: ` / `fix: ` / `refactor: `（见 `git log`）。

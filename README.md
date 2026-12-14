@@ -1,0 +1,66 @@
+# LOL LCU 助手（Rust）
+
+基于本地英雄联盟客户端 LCU 接口的 Windows 桌面工具：自动接受对局、跳过点赞、选人与战绩分析，并用透明 Win32 覆盖层（HUD）实时展示结果。
+
+## 功能
+
+- **自动接受对局**：侦测到 `ReadyCheck` 后约 2 秒自动接受（托盘可开关）。
+- **自动跳过点赞**：`PreEndOfGame` / `EndOfGame` 后静默跳过荣誉投票（托盘可开关）。
+- **HUD1 信息面板（左上角）**：选人与对局中显示当前阶段、双方组队分析、我方/敌方 Prophet 评分；进入游戏 2 分钟后自动隐藏，按 F1 临时唤起 30 秒；离开对局时清空。
+- **HUD2 板凳席交互层**：仅在选人阶段显示并对齐到客户端板凳席，点击槽位开始循环抢英雄（每 300ms 尝试一次 bench swap），再次点击取消。
+- **组队分析**：按每人 20 场战绩中的共同对局数推断预组队（阈值 2 场），区分我方与敌方。
+- **Prophet 评分**：按 KDA、胜率、伤害占比、承伤占比、补刀、经济、参团率计算 AkariScore，并映射为分级称号。
+- **托盘菜单**：找回遗忘战利品（扫描 `REWARD_*` / `CHEST_*`，弹窗确认后一键领取）、退出结算页面、热重载客户端、修复窗口比例、各功能开关、退出程序。
+- **后台维护**：每 1.5 秒校正 LCU 窗口缩放；每 5 分钟检查 `LeagueClientUx` 内存，超阈值且处于安全阶段时热重载（30 分钟冷却）。
+- **启动即同步**：启动后主动拉取当前游戏阶段，无需等待状态变化。
+
+## 构建与运行
+
+环境：Windows 10/11（构建用 MSVC 工具链），运行需本机已登录英雄联盟客户端。
+
+```bash
+cargo build --release   # 产物：target/x86_64-pc-windows-msvc/release/lol_lcu.exe
+```
+
+Linux 上用 mingw 交叉目标检查或构建：
+
+```bash
+cargo check --target x86_64-pc-windows-gnu
+```
+
+- release 构建是 GUI 子系统，没有自己的控制台；从终端启动或使用 debug 构建查看日志。
+- 程序单实例运行：已有实例时新进程退出——release 弹提示框，debug 只打印一行。
+- 用户配置：`%APPDATA%\lol-lcu\config.json`（缺失字段取默认值）。
+- 发布：推送 `v*` tag 后由 GitHub Actions 在 windows-latest 上构建并上传 exe。
+
+## 架构
+
+单一事件总线 + 单向数据流：
+
+```text
+LCU WebSocket / 托盘 / F1 / Tick / HUD2 点击
+        -> AppEvent            (src/app/event.rs)
+        -> MainLoop            (src/app/main_loop.rs)    // 唯一写 RuntimeState 的地方
+        -> ViewModel 快照      (src/app/viewmodel.rs)    // tokio::sync::watch
+        -> Win32 UI 线程       (src/win/overlay.rs)
+```
+
+- `src/main.rs`：DPI 感知、单实例守卫、LCU 进程探测与重连循环、每秒 Tick。
+- `src/app/`：`main_loop`（决策与阶段迁移）、`scout`（并发战绩/组队分析）、`sniper`（循环抢英雄）、`prophet`（评分）、`premade`（组队推断）、`tasks`（内存监控、窗口修复、坐标同步）、`config`、`state`、`event`、`viewmodel`。
+- `src/lcu/`：`connection`（从进程命令行提取端口与 token）、`websocket`（订阅并按 URI 过滤 `OnJsonApiEvent`）、`api/`（gameflow、champ-select、lobby、honor、loot、match_history、summoner、chat 的薄封装）。
+- `src/win/`：`overlay`（UI 线程与消息泵）、`hud1`、`hud2`、`tray`、`base`、`winapi`（窗口查找、对齐、模拟点击等）。
+- `src/logging.rs`：`tracing` 控制台日志，级别由 `RUST_LOG` 控制（默认 `info`）。
+
+## 实现要点
+
+- LCU 使用本地自签名证书，HTTP 与 WebSocket 都显式忽略证书校验；认证为 `Basic base64("riot:<remoting-auth-token>")`。
+- 战绩优先走 LCU 本地接口，为空或失败时回退 SGP（国服走腾讯 `bgp` 域名）。
+- HUD 为分层窗口：HUD1 全屏透明穿透，HUD2 独立窗口覆盖板凳席，通过 `WM_NCHITTEST` 只响应槽位点击。
+
+## 参考资料
+
+- [Kebs LCU Explorer](https://lcu.kebs.dev/?i=1) — 实时 API 字段参考
+- [LCU Schema Tool](https://www.mingweisamuel.com/lcu-schema/tool/#/) — Swagger 定义与数据结构
+- [Hextech Docs](https://hextechdocs.dev/tag/lcu/) — LCU 逆向与 WebSocket 协议
+- [英雄联盟官方 LCU 说明](https://lol.qq.com/cguide/Guide/LCU/LCUapi.html)
+- 同类项目：[LeagueAkari](https://github.com/LeagueAkari/LeagueAkari)、[fix-lcu-window](https://github.com/LeagueTavern/fix-lcu-window)、[Willump](https://github.com/elliejs/Willump)、[Ezhana-lcu](https://github.com/Ezhana/lcu)
