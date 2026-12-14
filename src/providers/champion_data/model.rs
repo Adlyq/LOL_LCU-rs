@@ -182,20 +182,20 @@ pub fn resolve_source(preference: ChampionDataSource, region: &str) -> Option<So
     match preference {
         ChampionDataSource::Off => None,
         ChampionDataSource::Qq101 => Some(SourceKind::Qq101),
-        ChampionDataSource::Opgg => {
-            if is_china_region(region) {
-                Some(SourceKind::Qq101)
+        ChampionDataSource::Opgg => Some(
+            if opgg_region(region).is_some() && !is_china_region(region) {
+                SourceKind::Opgg
             } else {
-                opgg_region(region).map(|_| SourceKind::Opgg)
-            }
-        }
-        ChampionDataSource::Auto => {
-            if is_china_region(region) {
-                Some(SourceKind::Qq101)
+                SourceKind::Qq101
+            },
+        ),
+        ChampionDataSource::Auto => Some(
+            if is_china_region(region) || opgg_region(region).is_none() {
+                SourceKind::Qq101
             } else {
-                opgg_region(region).map(|_| SourceKind::Opgg)
-            }
-        }
+                SourceKind::Opgg
+            },
+        ),
     }
 }
 
@@ -259,7 +259,15 @@ mod tests {
             Some(SourceKind::Qq101),
             "国服无法使用 OP.GG 时回退 QQ101"
         );
-        assert_eq!(resolve_source(ChampionDataSource::Auto, "unknown"), None);
+        assert_eq!(
+            resolve_source(ChampionDataSource::Auto, "unknown"),
+            Some(SourceKind::Qq101),
+            "区服未知时不再阻断，默认使用 QQ101"
+        );
+        assert_eq!(
+            resolve_source(ChampionDataSource::Opgg, "unknown"),
+            Some(SourceKind::Qq101)
+        );
         assert_eq!(resolve_source(ChampionDataSource::Off, "kr"), None);
     }
 }

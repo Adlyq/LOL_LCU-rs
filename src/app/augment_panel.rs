@@ -19,16 +19,12 @@ pub async fn load(
     champion_id: i64,
     source_preference: ChampionDataSource,
 ) -> (String, Vec<HudRow>) {
-    let Ok(region) = api.get_region().await else {
-        return fallback("未获取区服");
-    };
+    let region = api.get_region().await.unwrap_or_default();
     tracing::debug!("海克斯面板: region={region:?} source={source_preference:?}");
     if source_preference == ChampionDataSource::Off {
         return fallback("英雄数据已关闭");
     }
-    let Some(source) = resolve_source(source_preference, &region) else {
-        return fallback(&format!("当前区服不支持海克斯数据（{region}）"));
-    };
+    let source = resolve_source(source_preference, &region).unwrap_or(SourceKind::Qq101);
     let Some(data) = static_data.get().await else {
         return fallback("名称数据加载失败");
     };
