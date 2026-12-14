@@ -193,7 +193,7 @@ impl MainLoop {
                         tasks::memory_monitor_loop(memory_api, monitor_config, memory_token).await;
                     });
 
-                    let window_fix_api = api.clone();
+                    let window_fix_api = api;
                     let window_fix_token = lcu_token.clone();
                     let window_fix_port = self.window.clone();
                     self.tasks.spawn(async move {
@@ -202,7 +202,7 @@ impl MainLoop {
                     });
 
                     let position_event_sender = self.event_tx.clone();
-                    let position_token = lcu_token.clone();
+                    let position_token = lcu_token;
                     let position_window_port = self.window.clone();
                     let position_active = self.champ_select_active.clone();
                     self.tasks.spawn(async move {
