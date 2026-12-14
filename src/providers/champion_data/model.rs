@@ -114,6 +114,7 @@ pub struct AugmentStat {
     pub win_rate: Option<f64>,
     pub pick_rate: Option<f64>,
     pub win_rank: Option<i64>,
+    pub performance: Option<f64>,
 }
 
 /// 单个英雄的海克斯强化数据。
@@ -123,6 +124,7 @@ pub struct ChampionAugmentStat {
     pub tier: Option<i64>,
     pub grade: Option<String>,
     pub pick_rate: Option<f64>,
+    pub performance: Option<f64>,
 }
 
 /// 是否国服区服。

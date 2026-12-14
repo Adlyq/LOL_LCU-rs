@@ -308,9 +308,8 @@ impl AugmentRarity {
 pub struct AugmentRow {
     pub name: String,
     pub grade: String,
-    pub win_rate: Option<f64>,
-    pub strength: Option<i64>,
-    pub pick_rate: Option<f64>,
+    pub performance: Option<f64>,
+    pub popular: Option<f64>,
 }
 
 /// 海克斯强化面板当前品质的表格。

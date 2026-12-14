@@ -225,6 +225,7 @@ impl ChampionDataService {
                             tier: augment.tier,
                             grade: None,
                             pick_rate: augment.pick_rate,
+                            performance: augment.performance,
                         })
                         .collect()
                 }),

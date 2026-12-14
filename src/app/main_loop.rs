@@ -1507,9 +1507,9 @@ impl MainLoop {
     }
 
     fn load_augment_panel(&mut self, rarity: AugmentRarity) {
-        let Some(api) = self.api.clone() else {
+        if self.api.is_none() {
             return;
-        };
+        }
         let (source, count) = {
             let config = self.config.lock();
             (config.champion_data_source, config.augment_per_column)
@@ -1531,7 +1531,6 @@ impl MainLoop {
         let event_tx = self.event_tx.clone();
         self.tasks.spawn(async move {
             let (title, table, message) = augment_panel::load(
-                &api,
                 &champion_data,
                 &static_data,
                 champion_id,

@@ -146,13 +146,11 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         if view_model.augment_panel_visible {
             const NAME_W: i32 = 240;
             const GRADE_X: i32 = 250;
-            const GRADE_W: i32 = 60;
-            const WIN_X: i32 = 320;
-            const WIN_W: i32 = 80;
-            const STR_X: i32 = 410;
-            const STR_W: i32 = 80;
-            const POP_X: i32 = 500;
-            const POP_W: i32 = 90;
+            const GRADE_W: i32 = 70;
+            const PERF_X: i32 = 330;
+            const PERF_W: i32 = 100;
+            const POP_X: i32 = 440;
+            const POP_W: i32 = 100;
             const PANEL_WIDTH: i32 = POP_X + POP_W;
 
             let panel_x = (window_width - PANEL_WIDTH - 20).max(x);
@@ -178,8 +176,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 for (column, width, label, align) in [
                     (0, NAME_W, "名称", CellAlign::Left),
                     (GRADE_X, GRADE_W, "评级", CellAlign::Left),
-                    (WIN_X, WIN_W, "胜率", CellAlign::Right),
-                    (STR_X, STR_W, "强度", CellAlign::Right),
+                    (PERF_X, PERF_W, "强度", CellAlign::Right),
                     (POP_X, POP_W, "受欢迎度", CellAlign::Right),
                 ] {
                     draw_cell(
@@ -208,7 +205,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                     let grade = if row.grade.is_empty() {
                         "-".to_owned()
                     } else {
-                        format!("[{}]", row.grade)
+                        row.grade.clone()
                     };
                     draw_cell(
                         memory_dc,
@@ -220,38 +217,25 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                         text_color,
                         outline_pen,
                     );
-                    let win_rate = row
-                        .win_rate
-                        .map_or_else(|| "-".to_owned(), |rate| format!("{:.0}%", rate * 100.0));
+                    let performance = row
+                        .performance
+                        .map_or_else(|| "-".to_owned(), |value| format!("{value:.2}"));
                     draw_cell(
                         memory_dc,
-                        &win_rate,
-                        panel_x + WIN_X,
+                        &performance,
+                        panel_x + PERF_X,
                         row_y,
-                        WIN_W,
+                        PERF_W,
                         CellAlign::Right,
                         text_color,
                         outline_pen,
                     );
-                    let strength = row
-                        .strength
-                        .map_or_else(|| "-".to_owned(), |tier| format!("T{tier}"));
+                    let popular = row
+                        .popular
+                        .map_or_else(|| "-".to_owned(), |value| format!("{value:.2}"));
                     draw_cell(
                         memory_dc,
-                        &strength,
-                        panel_x + STR_X,
-                        row_y,
-                        STR_W,
-                        CellAlign::Right,
-                        text_color,
-                        outline_pen,
-                    );
-                    let pick_rate = row
-                        .pick_rate
-                        .map_or_else(|| "-".to_owned(), |rate| format!("{:.0}%", rate * 100.0));
-                    draw_cell(
-                        memory_dc,
-                        &pick_rate,
+                        &popular,
                         panel_x + POP_X,
                         row_y,
                         POP_W,

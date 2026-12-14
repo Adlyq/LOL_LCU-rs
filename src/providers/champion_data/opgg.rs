@@ -105,6 +105,7 @@ fn parse_augments(envelope: AugmentsEnvelope) -> Vec<AugmentStat> {
             win_rate: None,
             pick_rate: entry.popular,
             win_rank: entry.performance.map(|performance| performance as i64),
+            performance: entry.performance,
         })
         .collect()
 }

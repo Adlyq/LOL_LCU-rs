@@ -220,6 +220,7 @@ fn parse_augments(result: &str) -> Result<Vec<AugmentStat>, ChampionDataError> {
                 pick_rate: number(&row, 2),
                 win_rate: number(&row, 5),
                 win_rank: integer(&row, 6),
+                performance: None,
             })
         })
         .collect())
@@ -249,6 +250,7 @@ fn parse_champion_augments(result: &str) -> Result<Vec<ChampionAugmentStat>, Cha
                 tier: None,
                 grade,
                 pick_rate: fields.get(4).and_then(|value| value.parse().ok()),
+                performance: None,
             });
         }
     }

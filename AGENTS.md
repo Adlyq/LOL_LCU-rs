@@ -34,7 +34,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。
 - 英雄胜率/梯度来自 `src/providers`：国服区服走 QQ101，外服走 OP.GG，按 `gameData.queue.gameMode` 选模式（`CLASSIC`→排位、`ARAM`→大乱斗、`KIWI`→海克斯大乱斗）；LCU 未给出 `gameMode` 时用 `champion_data_mode` 兜底。QQ101 的大乱斗/海克斯榜只给排名，梯度按排名百分位折算 T1–T5。
 - 网络数据缓存：`MatchRepository` 由 `MainLoop` 持有并跨 Scout 复用，战绩 TTL 2 分钟、对局详情 15 分钟，`EndOfGame`/断线失效；英雄与静态数据分别缓存 10 分钟/1 小时，带并发去重与指数退避重试。
-- 海克斯三选一候选没有本地 LCU 接口，现有项目都靠屏幕 OCR 识别；本项目的海克斯面板只读取英雄强化统计，不读取当前候选。
+- 海克斯三选一候选没有本地 LCU 接口，现有项目都靠屏幕 OCR 识别；海克斯面板固定读取 OP.GG 的 aram-augments（评级/强度/受欢迎度），不读取当前候选。
 
 ## UI 细节
 
