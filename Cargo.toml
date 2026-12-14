@@ -66,6 +66,76 @@ sysinfo = "0.32"
 [build-dependencies]
 winres = "0.1"
 
+[lints.rust]
+# 文档与 unsafe 的机械检查（Google Rust 风格）。
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unstable_features = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "warn"
+
+[lints.clippy]
+# clippy 默认组（correctness/suspicious/style/complexity/perf）保持开启。
+all = { level = "warn", priority = -1 }
+
+# ── 代码组织 ──────────────────────────────────────────────────────
+wildcard_imports = "warn"
+absolute_paths = "warn"
+
+# ── 格式与外观 ────────────────────────────────────────────────────
+invisible_characters = "deny"
+
+# ── 所有权与借用 ──────────────────────────────────────────────────
+redundant_clone = "warn"
+implicit_clone = "warn"
+needless_pass_by_value = "warn"
+
+# ── 函数输入输出 ──────────────────────────────────────────────────
+ptr_arg = "warn"
+borrowed_box = "warn"
+ref_option = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+
+# ── trait ─────────────────────────────────────────────────────────
+should_implement_trait = "warn"
+inherent_to_string = "warn"
+from_over_into = "warn"
+derivable_impls = "warn"
+expl_impl_clone_on_copy = "warn"
+new_without_default = "warn"
+
+# ── 命名 ──────────────────────────────────────────────────────────
+wrong_self_convention = "warn"
+new_ret_no_self = "warn"
+
+# ── 文档 ──────────────────────────────────────────────────────────
+missing_panics_doc = "warn"
+missing_errors_doc = "warn"
+missing_safety_doc = "warn"
+doc_markdown = "warn"
+
+# ── 其他语言特性 ──────────────────────────────────────────────────
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+len_without_is_empty = "warn"
+exhaustive_enums = "warn"
+exhaustive_structs = "warn"
+must_use_candidate = "warn"
+disallowed_types = "warn"
+disallowed_methods = "warn"
+
+# ── 实现细节 ──────────────────────────────────────────────────────
+unnecessary_unwrap = "warn"
+unwrap_used = "warn"
+missing_assert_message = "warn"
+needless_for_each = "warn"
+format_push_string = "warn"
+
+# ── 例外必须写明理由 ──────────────────────────────────────────────
+allow_attributes_without_reason = "warn"
+
 [profile.release]
 opt-level = 3
 lto = true

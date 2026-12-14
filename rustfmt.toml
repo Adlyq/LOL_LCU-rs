@@ -1,0 +1,10 @@
+# Google Rust 风格（https://google.github.io/styleguide/rustguide.html）的格式配置。
+# 后三项是 nightly-only；稳定版 rustfmt 会忽略并警告，统一用 `cargo +nightly fmt`。
+
+max_width = 100
+
+hex_literal_case = "Lower"
+format_macro_matchers = true
+
+# 每个 use 只从一个模块导入，不在 {..} 内出现 `::`。
+imports_granularity = "Module"

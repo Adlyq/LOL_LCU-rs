@@ -1,0 +1,26 @@
+# Google Rust 风格的 Clippy 配置。
+# 指南：https://google.github.io/styleguide/rustguide.html
+
+# API 类 lint 也作用于 pub 项（本项目是单一二进制 crate）。
+avoid-breaking-exported-api = false
+
+# 一次函数/结构体里出现 2 个以上 bool 就提示改用 enum。
+max-fn-params-bools = 1
+max-struct-bools = 1
+
+# `module::function()` 可以，`crate::module::function()` 和 `regex::Regex::new()` 不行。
+absolute-paths-max-segments = 2
+
+allow-unwrap-in-tests = true
+
+disallowed-types = [
+    { path = "std::rc::Rc", reason = "优先唯一所有权与借用（指南：避免 Rc/Arc）" },
+    { path = "std::sync::Arc", reason = "优先唯一所有权与借用（指南：避免 Rc/Arc）" },
+]
+
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "只允许在入口处作为兜底（指南：禁止 catch_unwind）" },
+    { path = "std::sync::PoisonError::into_inner", reason = "不要读取中毒锁（指南：处理 poison）" },
+    { path = "std::sync::PoisonError::get_ref", reason = "不要读取中毒锁（指南：处理 poison）" },
+    { path = "std::sync::PoisonError::get_mut", reason = "不要读取中毒锁（指南：处理 poison）" },
+]
