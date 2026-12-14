@@ -882,6 +882,8 @@ impl MainLoop {
             let scout_event_sender = self.event_tx.clone();
             let champion_data = self.champion_data.clone();
             let match_repository = self.match_repository.clone();
+            let static_data = self.static_data.clone();
+            let icon_service = self.icon_service.clone();
             self.tasks.spawn(async move {
                 if let Ok(session) = scout_api.get_gameflow_session().await {
                     let game_mode = session
@@ -929,6 +931,8 @@ impl MainLoop {
                             scout_event_sender,
                             champion_data,
                             match_repository,
+                            static_data,
+                            icon_service,
                         );
                         scout
                             .execute_full_scout(snapshot, options, game_mode, token)
@@ -964,6 +968,8 @@ impl MainLoop {
             let scout_event_sender = self.event_tx.clone();
             let champion_data = self.champion_data.clone();
             let match_repository = self.match_repository.clone();
+            let static_data = self.static_data.clone();
+            let icon_service = self.icon_service.clone();
             self.tasks.spawn(async move {
                 let mut snapshot = premade::extract_teams_from_session(&session);
                 // 选人阶段的敌方数据不在本地客户端，只分析我方。
@@ -987,6 +993,8 @@ impl MainLoop {
                         scout_event_sender,
                         champion_data,
                         match_repository,
+                        static_data,
+                        icon_service,
                     );
                     scout
                         .execute_full_scout(snapshot, options, game_mode, token)

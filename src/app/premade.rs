@@ -284,16 +284,11 @@ fn gameflow_player_info(
         None,
     );
     let champion_id = player.champion_id.unwrap_or(0);
-    let label = if champion_id != 0 {
-        if let Some(champion_name) = id_name_map.get(&champion_id) {
-            if name == "召唤师" || name.starts_with("Summoner ") {
-                champion_name.clone()
-            } else {
-                format!("{name}({champion_name})")
-            }
-        } else {
-            name
-        }
+    let label = if champion_id != 0 && (name == "召唤师" || name.starts_with("Summoner ")) {
+        id_name_map
+            .get(&champion_id)
+            .cloned()
+            .unwrap_or_else(|| name.clone())
     } else {
         name
     };

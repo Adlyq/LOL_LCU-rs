@@ -82,11 +82,9 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         }
 
         // 渲染列表内容
+        let pixels =
+            slice::from_raw_parts_mut(surface.bits_u32(), (window_width * window_height) as usize);
         if let Some(panel) = &view_model.last_match_panel {
-            let pixels = slice::from_raw_parts_mut(
-                surface.bits_u32(),
-                (window_width * window_height) as usize,
-            );
             paint_last_match(
                 memory_dc,
                 pixels,
@@ -113,6 +111,9 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
             y += view_model.hud_style.line_height / 2;
             paint_score_sections(
                 memory_dc,
+                pixels,
+                window_width,
+                window_height,
                 x,
                 y,
                 &view_model.score_sections,
@@ -227,8 +228,15 @@ unsafe fn draw_optimized_stroked_text(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "评分表绘制需要设备、像素表面、尺寸、原点与样式"
+)]
 fn paint_score_sections(
     hdc: HDC,
+    pixels: &mut [u32],
+    window_width: i32,
+    window_height: i32,
     x: i32,
     mut y: i32,
     sections: &[ScoreSection],
@@ -245,6 +253,10 @@ fn paint_score_sections(
     const TIER_X: i32 = 580;
 
     const NAME_W: i32 = 220;
+    const ICON_SIZE: i32 = 24;
+    const ICON_GAP: i32 = 4;
+    const NAME_TEXT_X: i32 = NAME_X + ICON_SIZE + ICON_GAP;
+    const NAME_TEXT_W: i32 = NAME_W - ICON_SIZE - ICON_GAP;
     const SCORE_W: i32 = 60;
     const KDA_W: i32 = 60;
     const WIN_W: i32 = 70;
@@ -262,7 +274,7 @@ fn paint_score_sections(
         let old_font = SelectObject(hdc, font);
 
         for (column, width, label, align) in [
-            (NAME_X, NAME_W, "玩家", CellAlign::Left),
+            (NAME_TEXT_X, NAME_TEXT_W, "玩家", CellAlign::Left),
             (SCORE_X, SCORE_W, "评分", CellAlign::Right),
             (KDA_X, KDA_W, "KDA", CellAlign::Right),
             (WIN_X, WIN_W, "胜率", CellAlign::Right),
@@ -295,12 +307,28 @@ fn paint_score_sections(
             y += row_height;
 
             for row in &section.rows {
+                if let Some(icon) = &row.champion_icon {
+                    blit_icon(
+                        pixels,
+                        window_width,
+                        window_height,
+                        x + NAME_X,
+                        y + (row_height - ICON_SIZE) / 2,
+                        ICON_SIZE,
+                        icon,
+                    );
+                }
+                let name = if row.name == row.champion_name {
+                    ""
+                } else {
+                    row.name.as_str()
+                };
                 draw_cell(
                     hdc,
-                    &row.name,
-                    x + NAME_X,
+                    name,
+                    x + NAME_TEXT_X,
                     y,
-                    NAME_W,
+                    NAME_TEXT_W,
                     CellAlign::Left,
                     text_color,
                     pen,

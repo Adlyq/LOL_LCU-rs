@@ -11,15 +11,17 @@ use tracing::{info, warn};
 use crate::analysis::player as player_analysis;
 use crate::analysis::player::PlayerAnalysis;
 use crate::app::event::{AppEvent, ScoutTarget};
+use crate::app::icons::IconService;
 use crate::app::matches::MatchRepository;
 use crate::app::premade::{self, TeamSnapshot};
-use crate::app::viewmodel::ScoreRow;
+use crate::app::viewmodel::{GameIcon, ScoreRow};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::MatchData;
 use crate::providers::champion_data::{
     self, ChampionDataMode, ChampionDataService, ChampionDataSnapshot, ChampionDataSource,
     ChampionStat,
 };
+use crate::providers::static_data::StaticDataService;
 
 const DETAIL_FETCH_LIMIT: usize = 8;
 
@@ -38,6 +40,8 @@ pub struct ScoutService {
     event_tx: mpsc::Sender<AppEvent>,
     champion_data: Arc<ChampionDataService>,
     repository: Arc<MatchRepository>,
+    static_data: Arc<StaticDataService>,
+    icons: Arc<IconService>,
 }
 
 impl ScoutService {
@@ -46,12 +50,16 @@ impl ScoutService {
         event_tx: mpsc::Sender<AppEvent>,
         champion_data: Arc<ChampionDataService>,
         repository: Arc<MatchRepository>,
+        static_data: Arc<StaticDataService>,
+        icons: Arc<IconService>,
     ) -> Self {
         Self {
             api,
             event_tx,
             champion_data,
             repository,
+            static_data,
+            icons,
         }
     }
 
@@ -126,6 +134,7 @@ impl ScoutService {
             })
             .await;
 
+        let static_data = self.static_data.get().await;
         for (target, team) in [
             (ScoutTarget::MyTeam, &my_team),
             (ScoutTarget::EnemyTeam, &their_team),
@@ -143,7 +152,26 @@ impl ScoutService {
                     warn!("{} 无有效战绩，跳过评分", player.display_name);
                     continue;
                 };
-                let row = score_row(&player.display_name, analysis, champion);
+                let champion_name = player.champion_id.map_or_else(String::new, |id| {
+                    static_data
+                        .as_ref()
+                        .map_or_else(String::new, |data| data.champion_name(id).to_owned())
+                });
+                let champion_icon = if let Some(champion_id) = player.champion_id {
+                    self.icons
+                        .champion(&self.api, &self.static_data, champion_id)
+                        .await
+                        .map(|icon| (*icon).clone())
+                } else {
+                    None
+                };
+                let row = score_row(
+                    &player.display_name,
+                    champion_name,
+                    champion_icon,
+                    analysis,
+                    champion,
+                );
                 let _ = self
                     .event_tx
                     .send(AppEvent::ScoutScore {
@@ -288,10 +316,17 @@ fn has_full_team(game: &MatchData, puuid: &str) -> bool {
     game.participants.len() > 1 && game.stats_for(puuid).is_some()
 }
 
-fn score_row(name: &str, analysis: &PlayerAnalysis, champion: Option<&ChampionStat>) -> ScoreRow {
+fn score_row(
+    name: &str,
+    champion_name: String,
+    champion_icon: Option<GameIcon>,
+    analysis: &PlayerAnalysis,
+    champion: Option<&ChampionStat>,
+) -> ScoreRow {
     ScoreRow {
         name: name.to_owned(),
-        count: analysis.count,
+        champion_name,
+        champion_icon,
         score: analysis.akari.total,
         kda: analysis.avg_kda,
         win_rate: analysis.win_rate,
