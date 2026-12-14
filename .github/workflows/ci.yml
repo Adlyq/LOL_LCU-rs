@@ -29,6 +29,14 @@ jobs:
       - name: Clippy (release)
         run: cargo clippy --all-targets --release -- -D warnings
 
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Cargo deny (bans)
+        run: cargo deny check bans
+
       - name: Install nightly rustfmt
         run: rustup toolchain install nightly --profile minimal --component rustfmt
 

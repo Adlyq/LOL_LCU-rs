@@ -39,9 +39,10 @@ cargo check --target x86_64-pc-windows-gnu
 cargo +nightly fmt --check
 cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
 cargo clippy --release --target x86_64-pc-windows-gnu -- -D warnings
+cargo deny check bans
 ```
 
-代码风格遵循 Google Rust Style Guide，机械规则固化在 `rustfmt.toml`、`clippy.toml` 和 `Cargo.toml` 的 `[lints.*]`。
+代码风格遵循 Google Rust Style Guide，机械规则固化在 `rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`deny.toml` 和 `Cargo.toml` 的 `[lints.*]`。
 
 ## 架构
 

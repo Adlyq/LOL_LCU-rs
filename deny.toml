@@ -1,0 +1,13 @@
+# Google Rust 风格的 cargo-deny 配置。用 `cargo deny check bans` 运行。
+
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "warn"
+deny = [
+    # 指南禁止在 main 之前运行代码，这些 crate 通过链接段/构造器做到这一点。
+    { crate = "ctor", reason = "在 main 之前运行代码（指南：不要在 main 之前运行代码）" },
+    { crate = "inventory", reason = "通过构造器在 main 之前注册条目（指南：不要在 main 之前运行代码）" },
+    { crate = "static_init", reason = "在 main 之前运行初始化器（指南：不要在 main 之前运行代码）" },
+]

@@ -1,0 +1,6 @@
+# Google Rust 风格禁止 unstable 特性，第一方代码用 stable 构建。
+# 格式化单独使用 nightly rustfmt：`cargo +nightly fmt`。
+
+[toolchain]
+channel = "stable"
+components = ["clippy", "rustfmt"]
