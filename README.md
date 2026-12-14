@@ -60,8 +60,8 @@ LCU WebSocket / 托盘 / F1 / 定时器 / HUD2 点击
 - `src/lib.rs`（`lol_lcu_core`）：跨平台的 app（事件/状态/服务/端口）与 lcu（HTTP/WS/DTO）及日志；不依赖 Win32。
 - `src/main.rs` + `src/win/`：Windows 入口、DPI/单实例、Overlay/HUD/托盘/Win32 适配器。
 - `src/app/`：`main_loop`（决策与阶段迁移）、`scout`（并发战绩/组队分析）、`sniper`（循环抢英雄）、`matches`（对局详情缓存）、`prophet`（评分）、`premade`（组队推断）、`tasks`（内存监控、窗口修复、坐标同步）、`ports`（UI/窗口端口）、`config`、`state`、`event`、`viewmodel`。
-- `src/lcu/`：`connection`（从进程命令行提取端口与 token）、`websocket`（订阅并按 URI 过滤 `OnJsonApiEvent`）、`api/`（gameflow、champ-select、lobby、honor、loot、match_history、summoner、chat 的薄封装）。
-- `src/win/`：`overlay`（UI 线程与消息泵）、`hud1`、`hud2`、`tray`、`base`、`winapi`（窗口查找、对齐、模拟点击等）。
+- `src/lcu/`：`connection`（从进程命令行提取端口与 token）、`websocket`（订阅并按 URI 解析通知）、`dto`（选人/游戏流程/就绪检查的边界类型）、`api/`（gameflow、champ-select、lobby、honor、loot、match_history、summoner、chat 的薄封装）。
+- `src/win/`：`overlay`（UI 线程与消息泵）、`hud1`、`hud2`、`tray`、`renderer`（字体/DIB 缓存）、`theme`（颜色与字号）、`base`、`winapi`（窗口查找、对齐、模拟点击等）。
 - `src/logging.rs`：`tracing` 控制台日志，级别由 `RUST_LOG` 控制（默认 `info`）。
 
 ## 实现要点

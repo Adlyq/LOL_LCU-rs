@@ -112,7 +112,14 @@ impl ScoutService {
                     .await;
             }
         }
-        info!("[Scout] 分析任务结束");
+        let stats = matches.stats();
+        info!(
+            "[Scout] 分析任务结束：战绩命中 {}/{}，对局详情命中 {}/{}",
+            stats.history_hits,
+            stats.history_hits + stats.history_misses,
+            stats.game_hits,
+            stats.game_hits + stats.game_misses
+        );
     }
 
     async fn scout_player(
