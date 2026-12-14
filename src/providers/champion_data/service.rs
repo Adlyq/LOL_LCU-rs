@@ -51,6 +51,8 @@ impl ChampionDataService {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_else(|error| {
                 warn!("构建英雄数据 HTTP 客户端失败，使用默认配置: {error}");
