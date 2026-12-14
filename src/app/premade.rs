@@ -405,15 +405,16 @@ fn format_team(team: &TeamPremade) -> Option<String> {
     );
 
     let mut lines = vec![header];
-    for group in &team.groups {
+    for (index, group) in team.groups.iter().enumerate() {
+        let label = char::from(b'A' + (index as u8 % 26));
         let mut line = format!(
-            "  {}黑（{}局）：{}",
+            "  {label} {}黑（{}局）：{}",
             group.summoner_names.len(),
             group.times,
             group.summoner_names.join(" / ")
         );
-        if let Some(label) = tag_label(&group.tags) {
-            let _ = write!(line, " [{label}]");
+        if let Some(tag) = tag_label(&group.tags) {
+            let _ = write!(line, " [{tag}]");
         }
         lines.push(line);
     }
