@@ -38,6 +38,7 @@ cargo check --target x86_64-pc-windows-gnu
 ```bash
 cargo +nightly fmt --check
 cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
+cargo clippy --release --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
 代码风格遵循 Google Rust Style Guide，机械规则固化在 `rustfmt.toml`、`clippy.toml` 和 `Cargo.toml` 的 `[lints.*]`。
