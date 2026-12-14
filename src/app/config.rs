@@ -12,10 +12,11 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use crate::app::viewmodel::HudStyle;
 use crate::providers::champion_data::{ChampionDataMode, ChampionDataSource};
 
 /// 当前配置结构版本；字段变更时递增并在 `load` 中迁移。
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 /// 可持久化的用户配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,8 @@ pub struct AppConfig {
     pub memory_monitor: bool,
     /// 热重载内存阈值（MB，500–4000）。
     pub memory_threshold_mb: u64,
+    /// HUD 字体与配色。
+    pub hud_style: HudStyle,
 }
 
 impl Default for AppConfig {
@@ -76,6 +79,7 @@ impl Default for AppConfig {
             champion_data_source: ChampionDataSource::Auto,
             memory_monitor: true,
             memory_threshold_mb: 1500,
+            hud_style: HudStyle::default(),
         }
     }
 }
@@ -131,11 +135,19 @@ impl AppConfig {
         }
     }
 
-    fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         self.auto_accept_delay_secs = self.auto_accept_delay_secs.min(15);
         self.premade_threshold = self.premade_threshold.clamp(1, 20);
         self.history_count = self.history_count.clamp(5, 50);
         self.memory_threshold_mb = self.memory_threshold_mb.clamp(500, 4000);
+        self.hud_style.title_font_size = self.hud_style.title_font_size.clamp(14, 40);
+        self.hud_style.score_font_size = self.hud_style.score_font_size.clamp(12, 36);
+        self.hud_style.line_height = self.hud_style.line_height.clamp(16, 48);
+        self.hud_style.line_height = self
+            .hud_style
+            .line_height
+            .max(self.hud_style.title_font_size + 2);
+        self.hud_style.bench_font_size = self.hud_style.bench_font_size.clamp(10, 28);
     }
 }
 
@@ -153,6 +165,7 @@ fn legacy_config_version() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{AppConfig, CONFIG_VERSION};
+    use crate::app::viewmodel::HudStyle;
 
     #[test]
     fn default_config_uses_the_current_version() {
@@ -163,6 +176,11 @@ mod tests {
     fn missing_version_is_treated_as_legacy() {
         let config: AppConfig = serde_json::from_str("{}").expect("空对象应能反序列化为配置");
         assert_eq!(config.version, 0, "缺少 version 的旧配置应按 0 处理");
+        assert_eq!(
+            config.hud_style,
+            super::AppConfig::default().hud_style,
+            "缺少 hud_style 时应使用默认样式"
+        );
     }
 
     #[test]
@@ -172,6 +190,13 @@ mod tests {
             memory_threshold_mb: 10,
             premade_threshold: 99,
             history_count: 1,
+            hud_style: HudStyle {
+                title_font_size: 99,
+                score_font_size: 1,
+                line_height: 99,
+                bench_font_size: 1,
+                ..HudStyle::default()
+            },
             ..AppConfig::default()
         };
 
@@ -181,5 +206,9 @@ mod tests {
         assert_eq!(config.premade_threshold, 20, "组黑阈值上限为 20 场");
         assert_eq!(config.history_count, 5, "历史场次下限为 5 场");
         assert_eq!(config.memory_threshold_mb, 500, "内存阈值下限为 500 MB");
+        assert_eq!(config.hud_style.title_font_size, 40, "标题字号上限为 40");
+        assert_eq!(config.hud_style.score_font_size, 12, "评分字号下限为 12");
+        assert_eq!(config.hud_style.line_height, 48, "行高上限为 48");
+        assert_eq!(config.hud_style.bench_font_size, 10, "板凳字号下限为 10");
     }
 }

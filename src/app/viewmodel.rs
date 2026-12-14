@@ -1,5 +1,121 @@
 //! UI 只读快照：MainLoop 每次状态变化后发布，UI 线程只按它重绘。
 
+use serde::{Deserialize, Serialize};
+
+/// HUD 配色（RGB）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HudPalette {
+    pub title: [u8; 3],
+    pub my_team: [u8; 3],
+    pub enemy_team: [u8; 3],
+    pub text: [u8; 3],
+    pub accent: [u8; 3],
+    pub bench_label: [u8; 3],
+    pub outline: [u8; 3],
+}
+
+impl HudPalette {
+    pub fn classic() -> Self {
+        Self {
+            title: [0, 255, 0],
+            my_team: [100, 149, 237],
+            enemy_team: [255, 69, 0],
+            text: [200, 200, 200],
+            accent: [255, 215, 0],
+            bench_label: [200, 220, 255],
+            outline: [10, 10, 10],
+        }
+    }
+
+    pub fn high_contrast() -> Self {
+        Self {
+            title: [255, 255, 0],
+            my_team: [0, 255, 255],
+            enemy_team: [255, 0, 0],
+            text: [255, 255, 255],
+            accent: [255, 0, 255],
+            bench_label: [255, 255, 0],
+            outline: [0, 0, 0],
+        }
+    }
+
+    pub fn soft() -> Self {
+        Self {
+            title: [120, 200, 180],
+            my_team: [130, 170, 220],
+            enemy_team: [230, 130, 110],
+            text: [210, 210, 210],
+            accent: [240, 200, 120],
+            bench_label: [180, 200, 210],
+            outline: [20, 20, 20],
+        }
+    }
+}
+
+impl Default for HudPalette {
+    fn default() -> Self {
+        Self::classic()
+    }
+}
+
+/// HUD 字体与配色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HudStyle {
+    pub title_font_size: i32,
+    pub score_font_size: i32,
+    pub line_height: i32,
+    pub bench_font_size: i32,
+    pub palette: HudPalette,
+}
+
+impl HudStyle {
+    /// 标题行高。
+    pub fn title_height(&self) -> i32 {
+        self.title_font_size + 10
+    }
+}
+
+impl Default for HudStyle {
+    fn default() -> Self {
+        Self {
+            title_font_size: 22,
+            score_font_size: 20,
+            line_height: 24,
+            bench_font_size: 14,
+            palette: HudPalette::classic(),
+        }
+    }
+}
+
+/// 右键菜单调整字号的角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudFontRole {
+    Title,
+    Score,
+    Line,
+    Bench,
+}
+
+/// 右键菜单可选的配色方案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudPalettePreset {
+    Classic,
+    HighContrast,
+    Soft,
+}
+
+impl HudPalettePreset {
+    pub fn palette(self) -> HudPalette {
+        match self {
+            Self::Classic => HudPalette::classic(),
+            Self::HighContrast => HudPalette::high_contrast(),
+            Self::Soft => HudPalette::soft(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -45,6 +161,9 @@ pub struct ViewModel {
     pub champion_data: bool,
     pub premade_champ_select: bool,
     pub memory_monitor: bool,
+
+    /// HUD 字体与配色。
+    pub hud_style: HudStyle,
 }
 
 /// HUD1 的一行文本及其展示类别。

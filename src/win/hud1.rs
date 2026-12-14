@@ -73,16 +73,16 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 &view_model.hud1_title,
                 x,
                 y,
-                theme::title(),
+                theme::title(&view_model.hud_style),
                 outline_pen,
             );
             SelectObject(memory_dc, old_font);
-            y += theme::TITLE_HEIGHT;
+            y += view_model.hud_style.title_height();
         }
 
         // 渲染列表内容
         for row in &view_model.hud1_lines {
-            let color = theme::row_color(&row.kind);
+            let color = theme::row_color(&row.kind, &view_model.hud_style);
             let font = if matches!(row.kind, HudRowKind::Score { .. }) {
                 prophet_font
             } else {
@@ -91,7 +91,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
             let old_font = SelectObject(memory_dc, font);
             draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
             SelectObject(memory_dc, old_font);
-            y += theme::LINE_HEIGHT;
+            y += view_model.hud_style.line_height;
         }
 
         // 海克斯强化面板（右侧）
@@ -106,14 +106,14 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                     &view_model.augment_title,
                     panel_x,
                     panel_y,
-                    theme::title(),
+                    theme::title(&view_model.hud_style),
                     outline_pen,
                 );
                 SelectObject(memory_dc, old_font);
-                panel_y += theme::TITLE_HEIGHT;
+                panel_y += view_model.hud_style.title_height();
             }
             for row in &view_model.augment_lines {
-                let color = theme::row_color(&row.kind);
+                let color = theme::row_color(&row.kind, &view_model.hud_style);
                 let old_font = SelectObject(memory_dc, font);
                 draw_optimized_stroked_text(
                     memory_dc,
@@ -124,7 +124,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                     outline_pen,
                 );
                 SelectObject(memory_dc, old_font);
-                panel_y += theme::LINE_HEIGHT;
+                panel_y += view_model.hud_style.line_height;
             }
         }
 

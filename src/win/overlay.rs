@@ -233,10 +233,12 @@ fn overlay_message_loop(
         .expect("创建托盘窗口失败")
     };
 
+    let initial_view_model = ViewModel::default();
+    let renderer = HudRenderer::new(initial_view_model.hud_style);
     let state = Box::into_raw(Box::new(WindowState {
-        view_model: ViewModel::default(),
+        view_model: initial_view_model,
         event_tx: event_tx.clone(),
-        renderer: HudRenderer::new(),
+        renderer,
         window_width: 1,
         window_height: 1,
     }));
@@ -302,6 +304,12 @@ fn overlay_message_loop(
 
             #[cfg(debug_assertions)]
             let start = Instant::now();
+
+            if state.view_model.hud_style != new_view_model.hud_style {
+                state.renderer.apply_style(new_view_model.hud_style);
+                needs_paint_hud = true;
+                needs_paint_bench = true;
+            }
 
             // 可见性联动
             if state.view_model.hud1_visible != new_view_model.hud1_visible

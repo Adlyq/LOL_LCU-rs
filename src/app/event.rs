@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::app::viewmodel::HudRow;
+use crate::app::viewmodel::{HudFontRole, HudPalettePreset, HudRow};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
 use crate::providers::champion_data::ChampionDataSnapshot;
@@ -112,5 +112,7 @@ pub enum TrayAction {
     ToggleChampionData,
     TogglePremadeChamp,
     ToggleMemoryMonitor,
+    SetHudFont { role: HudFontRole, size: i32 },
+    SetHudPalette(HudPalettePreset),
     Exit,
 }

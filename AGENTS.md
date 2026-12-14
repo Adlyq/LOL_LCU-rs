@@ -2,6 +2,11 @@
 
 Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP + WebSocket 驱动自动接受、跳过点赞、选人分析与抢英雄；UI 是纯 Win32 透明覆盖层加系统托盘。功能、架构与参考资料见 `README.md`。
 
+## 产品优先级
+
+- 优先保证海克斯大乱斗与极地大乱斗的体验；排位、匹配相关功能降低权重，仅在顺手时修正或补全。
+- 海克斯候选自动识别方案待定，仅记录；当前使用 F2 手动面板，不引入 OCR 依赖。
+
 ## 构建与验证
 
 - `.cargo/config.toml` 固定 `target = "x86_64-pc-windows-msvc"`，所以 Linux 上裸跑 `cargo check` / `cargo build` 会直接失败。Windows 目标验证用：`cargo check --target x86_64-pc-windows-gnu`；装了 mingw-w64 时 `cargo build --target x86_64-pc-windows-gnu` 也能产出可执行文件。核心库的 Linux 测试需显式指定 `--target x86_64-unknown-linux-gnu`。
@@ -34,6 +39,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 
 - HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
 - HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F2 切换海克斯面板。
+- HUD 字体大小与配色通过托盘右键菜单修改，写入 `%APPDATA%\lol-lcu\config.json` 的 `hud_style`；UI 线程在 `ViewModel.hud_style` 变化时重建字体并重绘。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。
 

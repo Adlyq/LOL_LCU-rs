@@ -12,14 +12,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, LoadIconW, LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
-    GWLP_USERDATA, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_NULL,
-    WM_RBUTTONUP, WM_USER,
+    GWLP_USERDATA, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WM_CONTEXTMENU, WM_NULL, WM_RBUTTONUP, WM_USER,
 };
 
 use crate::win::overlay::WindowState;
 use crate::win::{events, winapi};
 use lol_lcu_core::app::event::{AppEvent, TrayAction};
+use lol_lcu_core::app::viewmodel::{HudFontRole, HudPalettePreset};
 
 pub const WM_TRAY_ICON: u32 = WM_USER + 100;
 pub const TRAY_UID: u32 = 1;
@@ -38,6 +39,22 @@ pub const ID_AUTO_PLAY_AGAIN: usize = 2005;
 pub const ID_AUTO_RECONNECT: usize = 2006;
 pub const ID_CHAMPION_DATA: usize = 2007;
 
+pub const ID_FONT_TITLE_SMALL: usize = 3010;
+pub const ID_FONT_TITLE_NORMAL: usize = 3011;
+pub const ID_FONT_TITLE_LARGE: usize = 3012;
+pub const ID_FONT_SCORE_SMALL: usize = 3020;
+pub const ID_FONT_SCORE_NORMAL: usize = 3021;
+pub const ID_FONT_SCORE_LARGE: usize = 3022;
+pub const ID_FONT_LINE_TIGHT: usize = 3030;
+pub const ID_FONT_LINE_NORMAL: usize = 3031;
+pub const ID_FONT_LINE_LOOSE: usize = 3032;
+pub const ID_FONT_BENCH_SMALL: usize = 3040;
+pub const ID_FONT_BENCH_NORMAL: usize = 3041;
+pub const ID_FONT_BENCH_LARGE: usize = 3042;
+pub const ID_PALETTE_CLASSIC: usize = 3101;
+pub const ID_PALETTE_HIGH_CONTRAST: usize = 3102;
+pub const ID_PALETTE_SOFT: usize = 3103;
+
 pub unsafe extern "system" fn tray_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -55,6 +72,35 @@ pub unsafe extern "system" fn tray_wnd_proc(
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
+}
+
+fn append_check(menu: HMENU, id: usize, text: &str, checked: bool) {
+    let mut flags = MF_STRING;
+    if checked {
+        flags |= MF_CHECKED;
+    }
+    let title = winapi::to_wide(text);
+    // SAFETY: menu 由本线程创建；标题缓冲区在调用期间有效，AppendMenuW 会复制字符串。
+    unsafe {
+        let _ = AppendMenuW(menu, flags, id, PCWSTR(title.as_ptr()));
+    }
+}
+
+fn append_submenu(parent: HMENU, label: &str, submenu: HMENU) {
+    let title = winapi::to_wide(label);
+    // SAFETY: menu 与子菜单均由本线程创建；标题缓冲区在调用期间有效。
+    unsafe {
+        let _ = AppendMenuW(parent, MF_POPUP, submenu.0 as usize, PCWSTR(title.as_ptr()));
+    }
+}
+
+fn append_font_options(parent: HMENU, label: &str, current: i32, options: &[(i32, usize, &str)]) {
+    // SAFETY: CreatePopupMenu 返回本线程拥有的新菜单；失败时保持托盘不可用而不是 panic。
+    let submenu = unsafe { CreatePopupMenu().expect("无法创建字号子菜单") };
+    for (size, id, text) in options {
+        append_check(submenu, *id, text, *size == current);
+    }
+    append_submenu(parent, label, submenu);
 }
 
 pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
@@ -94,51 +140,115 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
-        {
-            let add_check_item = |id: usize, text: &str, checked: bool| {
-                let mut flags = MF_STRING;
-                if checked {
-                    flags |= MF_CHECKED;
-                }
-                let title = winapi::to_wide(text);
-                let _ = AppendMenuW(menu, flags, id, PCWSTR(title.as_ptr()));
-            };
-            add_check_item(
-                ID_AUTO_ACCEPT,
-                "自动接受对局",
-                state.view_model.auto_accept_enabled,
-            );
-            add_check_item(
-                ID_AUTO_HONOR,
-                "自动点赞跳过",
-                state.view_model.auto_honor_skip,
-            );
-            add_check_item(
-                ID_AUTO_PLAY_AGAIN,
-                "结算自动返回房间",
-                state.view_model.auto_play_again,
-            );
-            add_check_item(
-                ID_AUTO_RECONNECT,
-                "断线自动重连",
-                state.view_model.auto_reconnect,
-            );
-            add_check_item(
-                ID_CHAMPION_DATA,
-                "英雄胜率/梯度",
-                state.view_model.champion_data,
-            );
-            add_check_item(
-                ID_PREMADE_CHAMP,
-                "选人阶段组队分析",
-                state.view_model.premade_champ_select,
-            );
-            add_check_item(
-                ID_MEMORY_MONITOR,
-                "内存监控自动重载",
-                state.view_model.memory_monitor,
-            );
-        }
+        let style = state.view_model.hud_style;
+        let font_menu = CreatePopupMenu().expect("无法创建字体子菜单");
+        append_font_options(
+            font_menu,
+            "标题/正文字号",
+            style.title_font_size,
+            &[
+                (18, ID_FONT_TITLE_SMALL, "小"),
+                (22, ID_FONT_TITLE_NORMAL, "标准"),
+                (26, ID_FONT_TITLE_LARGE, "大"),
+            ],
+        );
+        append_font_options(
+            font_menu,
+            "评分字号",
+            style.score_font_size,
+            &[
+                (16, ID_FONT_SCORE_SMALL, "小"),
+                (20, ID_FONT_SCORE_NORMAL, "标准"),
+                (24, ID_FONT_SCORE_LARGE, "大"),
+            ],
+        );
+        append_font_options(
+            font_menu,
+            "列表行高",
+            style.line_height,
+            &[
+                (20, ID_FONT_LINE_TIGHT, "紧凑"),
+                (24, ID_FONT_LINE_NORMAL, "标准"),
+                (28, ID_FONT_LINE_LOOSE, "宽松"),
+            ],
+        );
+        append_font_options(
+            font_menu,
+            "板凳字号",
+            style.bench_font_size,
+            &[
+                (12, ID_FONT_BENCH_SMALL, "小"),
+                (14, ID_FONT_BENCH_NORMAL, "标准"),
+                (18, ID_FONT_BENCH_LARGE, "大"),
+            ],
+        );
+        append_submenu(menu, "字体大小", font_menu);
+
+        let palette_menu = CreatePopupMenu().expect("无法创建配色子菜单");
+        append_check(
+            palette_menu,
+            ID_PALETTE_CLASSIC,
+            "经典",
+            style.palette == HudPalettePreset::Classic.palette(),
+        );
+        append_check(
+            palette_menu,
+            ID_PALETTE_HIGH_CONTRAST,
+            "高对比",
+            style.palette == HudPalettePreset::HighContrast.palette(),
+        );
+        append_check(
+            palette_menu,
+            ID_PALETTE_SOFT,
+            "柔和",
+            style.palette == HudPalettePreset::Soft.palette(),
+        );
+        append_submenu(menu, "配色", palette_menu);
+
+        let toggle_menu = CreatePopupMenu().expect("无法创建功能开关子菜单");
+        append_check(
+            toggle_menu,
+            ID_AUTO_ACCEPT,
+            "自动接受对局",
+            state.view_model.auto_accept_enabled,
+        );
+        append_check(
+            toggle_menu,
+            ID_AUTO_HONOR,
+            "自动点赞跳过",
+            state.view_model.auto_honor_skip,
+        );
+        append_check(
+            toggle_menu,
+            ID_AUTO_PLAY_AGAIN,
+            "结算自动返回房间",
+            state.view_model.auto_play_again,
+        );
+        append_check(
+            toggle_menu,
+            ID_AUTO_RECONNECT,
+            "断线自动重连",
+            state.view_model.auto_reconnect,
+        );
+        append_check(
+            toggle_menu,
+            ID_CHAMPION_DATA,
+            "英雄胜率/梯度",
+            state.view_model.champion_data,
+        );
+        append_check(
+            toggle_menu,
+            ID_PREMADE_CHAMP,
+            "选人阶段组队分析",
+            state.view_model.premade_champ_select,
+        );
+        append_check(
+            toggle_menu,
+            ID_MEMORY_MONITOR,
+            "内存监控自动重载",
+            state.view_model.memory_monitor,
+        );
+        append_submenu(menu, "功能开关", toggle_menu);
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let quit_title = winapi::to_wide("退出程序");
@@ -225,11 +335,40 @@ fn handle_menu_command(state: &WindowState, id: usize) {
                 AppEvent::TrayAction(TrayAction::ToggleMemoryMonitor),
             );
         }
+        ID_FONT_TITLE_SMALL => send_font(state, HudFontRole::Title, 18),
+        ID_FONT_TITLE_NORMAL => send_font(state, HudFontRole::Title, 22),
+        ID_FONT_TITLE_LARGE => send_font(state, HudFontRole::Title, 26),
+        ID_FONT_SCORE_SMALL => send_font(state, HudFontRole::Score, 16),
+        ID_FONT_SCORE_NORMAL => send_font(state, HudFontRole::Score, 20),
+        ID_FONT_SCORE_LARGE => send_font(state, HudFontRole::Score, 24),
+        ID_FONT_LINE_TIGHT => send_font(state, HudFontRole::Line, 20),
+        ID_FONT_LINE_NORMAL => send_font(state, HudFontRole::Line, 24),
+        ID_FONT_LINE_LOOSE => send_font(state, HudFontRole::Line, 28),
+        ID_FONT_BENCH_SMALL => send_font(state, HudFontRole::Bench, 12),
+        ID_FONT_BENCH_NORMAL => send_font(state, HudFontRole::Bench, 14),
+        ID_FONT_BENCH_LARGE => send_font(state, HudFontRole::Bench, 18),
+        ID_PALETTE_CLASSIC => send_palette(state, HudPalettePreset::Classic),
+        ID_PALETTE_HIGH_CONTRAST => send_palette(state, HudPalettePreset::HighContrast),
+        ID_PALETTE_SOFT => send_palette(state, HudPalettePreset::Soft),
         ID_QUIT => {
             events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::Exit));
         }
         _ => {}
     }
+}
+
+fn send_font(state: &WindowState, role: HudFontRole, size: i32) {
+    events::try_send(
+        &state.event_tx,
+        AppEvent::TrayAction(TrayAction::SetHudFont { role, size }),
+    );
+}
+
+fn send_palette(state: &WindowState, preset: HudPalettePreset) {
+    events::try_send(
+        &state.event_tx,
+        AppEvent::TrayAction(TrayAction::SetHudPalette(preset)),
+    );
 }
 
 #[expect(

@@ -319,7 +319,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
             SelectObject(memory_dc, old_brush);
 
             SetBkMode(memory_dc, TRANSPARENT);
-            SetTextColor(memory_dc, theme::bench_label());
+            SetTextColor(memory_dc, theme::bench_label(&view_model.hud_style));
             let old_font = SelectObject(memory_dc, renderer.bench_font());
             SetTextAlign(memory_dc, TA_CENTER | TA_TOP);
             for (index, label) in view_model
@@ -342,9 +342,9 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
                 let text = &wide[..wide.len() - 1];
                 let center_x = (slot_rect.x + slot_rect.width / 2.0) as i32;
                 let label_y = (slot_rect.bottom() + 1.0) as i32;
-                SetTextColor(memory_dc, theme::outline());
+                SetTextColor(memory_dc, theme::outline(&view_model.hud_style));
                 let _ = TextOutW(memory_dc, center_x + 1, label_y + 1, text);
-                SetTextColor(memory_dc, theme::bench_label());
+                SetTextColor(memory_dc, theme::bench_label(&view_model.hud_style));
                 let _ = TextOutW(memory_dc, center_x, label_y, text);
             }
             SetTextAlign(memory_dc, TA_LEFT | TA_TOP);

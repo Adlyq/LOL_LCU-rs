@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::win::{theme, winapi};
+use lol_lcu_core::app::viewmodel::HudStyle;
 
 /// 可复用的 DIB 表面。
 pub struct Surface {
@@ -134,61 +135,38 @@ pub struct HudRenderer {
     bench_surface: Surface,
 }
 
+unsafe fn create_font(size: i32) -> HFONT {
+    let face_name = winapi::to_wide("Microsoft YaHei");
+    // SAFETY: 字体名缓冲区在调用期间有效；返回的字体句柄由调用方持有并负责释放。
+    unsafe {
+        CreateFontW(
+            size,
+            0,
+            0,
+            0,
+            FW_BOLD.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.0 as u32,
+            OUT_DEFAULT_PRECIS.0 as u32,
+            CLIP_DEFAULT_PRECIS.0 as u32,
+            ANTIALIASED_QUALITY.0 as u32,
+            (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
+            PCWSTR(face_name.as_ptr()),
+        )
+    }
+}
+
 impl HudRenderer {
-    /// 创建 HUD 字体；必须在 UI 线程调用。
-    pub fn new() -> Self {
-        let face_name = winapi::to_wide("Microsoft YaHei");
-        // SAFETY: 字体句柄在 UI 线程创建并持有到 `Drop`；字体名缓冲区在调用期间有效。
+    /// 创建 HUD 字体与画笔；必须在 UI 线程调用。
+    pub fn new(style: HudStyle) -> Self {
+        // SAFETY: 字体/画笔句柄在 UI 线程创建并持有到 `Drop` 或被 `apply_style` 替换。
         unsafe {
-            let font = CreateFontW(
-                theme::TITLE_FONT_SIZE,
-                0,
-                0,
-                0,
-                FW_BOLD.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                ANTIALIASED_QUALITY.0 as u32,
-                (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
-                PCWSTR(face_name.as_ptr()),
-            );
-            let prophet_font = CreateFontW(
-                theme::SCORE_FONT_SIZE,
-                0,
-                0,
-                0,
-                FW_BOLD.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                ANTIALIASED_QUALITY.0 as u32,
-                (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
-                PCWSTR(face_name.as_ptr()),
-            );
-            let outline_pen = CreatePen(PS_SOLID, 3, theme::outline());
-            let bench_font = CreateFontW(
-                theme::BENCH_FONT_SIZE,
-                0,
-                0,
-                0,
-                FW_BOLD.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                ANTIALIASED_QUALITY.0 as u32,
-                (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
-                PCWSTR(face_name.as_ptr()),
-            );
+            let font = create_font(style.title_font_size);
+            let prophet_font = create_font(style.score_font_size);
+            let bench_font = create_font(style.bench_font_size);
+            let outline_pen = CreatePen(PS_SOLID, 3, theme::outline(&style));
             let bench_border_pen = CreatePen(PS_SOLID, 1, theme::bench_border());
             let bench_slot_pen = CreatePen(PS_SOLID, 1, theme::bench_slot());
             Self {
@@ -201,6 +179,25 @@ impl HudRenderer {
                 hud_surface: Surface::default(),
                 bench_surface: Surface::default(),
             }
+        }
+    }
+
+    /// 应用新的字号与描边颜色，替换旧的 GDI 对象。
+    pub fn apply_style(&mut self, style: HudStyle) {
+        // SAFETY: 只替换本对象持有的 GDI 对象；旧对象在替换前删除，新对象在 UI 线程创建。
+        unsafe {
+            for font in [self.font, self.prophet_font, self.bench_font] {
+                if !font.is_invalid() {
+                    let _ = DeleteObject(font);
+                }
+            }
+            if !self.outline_pen.is_invalid() {
+                let _ = DeleteObject(self.outline_pen);
+            }
+            self.font = create_font(style.title_font_size);
+            self.prophet_font = create_font(style.score_font_size);
+            self.bench_font = create_font(style.bench_font_size);
+            self.outline_pen = CreatePen(PS_SOLID, 3, theme::outline(&style));
         }
     }
 

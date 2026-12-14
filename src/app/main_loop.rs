@@ -18,7 +18,7 @@ use crate::app::ports::{UiPort, WindowPort};
 use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
-use crate::app::viewmodel::{HudRow, HudRowKind, ViewModel};
+use crate::app::viewmodel::{HudFontRole, HudRow, HudRowKind, ViewModel};
 use crate::app::{augment_panel, handlers, last_match, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::dto::{ChampSelectSession, LcuNotification, ReadyCheckState};
@@ -113,6 +113,7 @@ impl MainLoop {
             view_model.champion_data = config.champion_data;
             view_model.premade_champ_select = config.premade_champ_select;
             view_model.memory_monitor = config.memory_monitor;
+            view_model.hud_style = config.hud_style;
             view_model
         };
         let _ = view_model_tx.send(initial_view_model);
@@ -731,6 +732,34 @@ impl MainLoop {
                 };
                 let mut view_model = self.view_model_tx.borrow().clone();
                 view_model.memory_monitor = memory_monitor;
+                self.send_vm(view_model);
+            }
+            TrayAction::SetHudFont { role, size } => {
+                let style = {
+                    let mut config = self.config.lock();
+                    match role {
+                        HudFontRole::Title => config.hud_style.title_font_size = size,
+                        HudFontRole::Score => config.hud_style.score_font_size = size,
+                        HudFontRole::Line => config.hud_style.line_height = size,
+                        HudFontRole::Bench => config.hud_style.bench_font_size = size,
+                    }
+                    config.normalize();
+                    config.save();
+                    config.hud_style
+                };
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.hud_style = style;
+                self.send_vm(view_model);
+            }
+            TrayAction::SetHudPalette(preset) => {
+                let style = {
+                    let mut config = self.config.lock();
+                    config.hud_style.palette = preset.palette();
+                    config.save();
+                    config.hud_style
+                };
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.hud_style = style;
                 self.send_vm(view_model);
             }
             TrayAction::Exit => {
