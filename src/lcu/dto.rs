@@ -253,6 +253,8 @@ mod tests {
 #[serde(default, rename_all = "camelCase")]
 pub struct MatchData {
     pub game_id: Option<i64>,
+    #[serde(default)]
+    pub game_mode: Option<String>,
     pub game_duration: Option<f64>,
     pub participants: Vec<MatchParticipant>,
     pub participant_identities: Option<Vec<ParticipantIdentity>>,

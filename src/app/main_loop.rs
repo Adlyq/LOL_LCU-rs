@@ -13,6 +13,8 @@ use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
+#[cfg(debug_assertions)]
+use crate::app::event::DebugPhase;
 use crate::app::event::{AppEvent, ScoutTarget, TimerId, TrayAction};
 use crate::app::icons::IconService;
 use crate::app::matches::MatchRepository;
@@ -65,6 +67,12 @@ pub struct MainLoop {
     current_champion_id: Option<i64>,
     augment_loading: bool,
     last_match_loaded: bool,
+    #[cfg(debug_assertions)]
+    last_match_data: Option<last_match::LastMatchData>,
+    #[cfg(debug_assertions)]
+    sim_phase: Option<DebugPhase>,
+    #[cfg(debug_assertions)]
+    sim_pending: Option<DebugPhase>,
 
     // 定时器代次：新调度/取消时递增，过期任务的事件会被忽略
     accept_generation: u64,
@@ -137,6 +145,12 @@ impl MainLoop {
             current_champion_id: None,
             augment_loading: false,
             last_match_loaded: false,
+            #[cfg(debug_assertions)]
+            last_match_data: None,
+            #[cfg(debug_assertions)]
+            sim_phase: None,
+            #[cfg(debug_assertions)]
+            sim_pending: None,
             accept_generation: 0,
             accept_scheduled: false,
             play_again_generation: 0,
@@ -301,7 +315,18 @@ impl MainLoop {
                 AppEvent::ScoutScore { puuid, row, target } => {
                     self.handle_scout_score(puuid, row, target);
                 }
-                AppEvent::LastMatch { panel } => {
+                AppEvent::LastMatch { data } => {
+                    #[cfg(debug_assertions)]
+                    let panel = {
+                        self.last_match_data = Some(data.clone());
+                        if let Some(phase) = self.sim_pending.take() {
+                            self.apply_simulated_phase_data(phase).await;
+                            return;
+                        }
+                        data.panel.clone()
+                    };
+                    #[cfg(not(debug_assertions))]
+                    let panel = data.panel;
                     let phase = self.view_model_tx.borrow().current_phase.clone();
                     if !matches!(
                         phase.as_str(),
@@ -427,6 +452,13 @@ impl MainLoop {
     }
 
     async fn handle_phase_changed(&mut self, phase: String) {
+        #[cfg(debug_assertions)]
+        if self.sim_phase.take().is_some() || self.sim_pending.take().is_some() {
+            info!("真实阶段变化，退出调试模拟");
+            if let Some(token) = self.scout_token.take() {
+                token.cancel();
+            }
+        }
         info!(
             "阶段状态转移: {} -> {}",
             self.view_model_tx.borrow().current_phase,
@@ -814,7 +846,173 @@ impl MainLoop {
                     });
                 }
             }
+            #[cfg(debug_assertions)]
+            TrayAction::DebugPhase(phase) => {
+                self.simulate_phase(phase).await;
+            }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    async fn simulate_phase(&mut self, phase: DebugPhase) {
+        use DebugPhase as P;
+
+        self.sim_phase = Some(phase);
+        self.sim_pending = None;
+        if let Some(token) = self.scout_token.take() {
+            token.cancel();
+        }
+        if let Some(token) = self.sniper_token.take() {
+            token.cancel();
+        }
+        self.state.lock().cancel_pick_task();
+        self.reset_scout_results();
+        self.current_champion_id = None;
+        self.augment_loading = false;
+        if self.last_match_data.is_none() {
+            self.last_match_loaded = false;
+        }
+
+        let mut view_model = self.view_model_tx.borrow().clone();
+        view_model.current_phase = phase.gameflow().to_owned();
+        view_model.hud2_visible = phase == P::ChampSelect;
+        view_model.hud1_visible = !matches!(phase, P::InProgress | P::Reconnect);
+        view_model.hud1_lines.clear();
+        view_model.score_sections.clear();
+        view_model.last_match_panel = None;
+        view_model.augment_panel_visible = false;
+        view_model.augment_columns.clear();
+        view_model.augment_lines.clear();
+        view_model.bench_champion_ids.clear();
+        view_model.bench_labels.clear();
+        view_model.hud2_selected_slot = None;
+
+        match phase {
+            P::None => {
+                view_model.hud1_title = "已连接".to_owned();
+            }
+            P::Lobby | P::Matchmaking | P::ReadyCheck => {
+                if let Some(data) = &self.last_match_data {
+                    view_model.hud1_title = data.panel.title.clone();
+                    view_model.last_match_panel = Some(data.panel.clone());
+                } else {
+                    view_model.hud1_title = "加载上一局…".to_owned();
+                    self.sim_pending = Some(phase);
+                }
+            }
+            P::ChampSelect | P::GameStart | P::InProgress => {
+                view_model.hud1_title = match phase {
+                    P::ChampSelect => "选人",
+                    P::GameStart => "对局加载",
+                    _ => "对局中",
+                }
+                .to_owned();
+                if self.last_match_data.is_none() {
+                    self.sim_pending = Some(phase);
+                }
+            }
+            P::Reconnect => {
+                view_model.hud1_title = "重连中".to_owned();
+            }
+            P::WaitingForStats | P::PreEndOfGame | P::EndOfGame | P::TerminatedInError => {
+                view_model.hud1_title = format!("阶段: {}", phase.gameflow());
+                view_model.hud1_visible = false;
+            }
+        }
+        self.send_vm(view_model);
+
+        if matches!(phase, P::ChampSelect | P::GameStart | P::InProgress) {
+            if self.last_match_data.is_some() {
+                self.apply_simulated_phase_data(phase).await;
+            } else {
+                self.ensure_last_match();
+            }
+        } else if self.sim_pending.is_some() {
+            self.ensure_last_match();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    async fn apply_simulated_phase_data(&mut self, phase: DebugPhase) {
+        use DebugPhase as P;
+        let Some(data) = self.last_match_data.clone() else {
+            return;
+        };
+        let mut view_model = self.view_model_tx.borrow().clone();
+        view_model.current_phase = phase.gameflow().to_owned();
+        if matches!(phase, P::Lobby | P::Matchmaking | P::ReadyCheck) {
+            view_model.hud1_title = data.panel.title.clone();
+            view_model.last_match_panel = Some(data.panel);
+            self.send_vm(view_model);
+            return;
+        }
+        self.current_champion_id = data
+            .snapshot
+            .my_team
+            .iter()
+            .find(|player| player.puuid == data.my_puuid)
+            .and_then(|player| player.champion_id)
+            .or(self.current_champion_id);
+        if matches!(phase, P::ChampSelect | P::GameStart | P::InProgress) {
+            view_model.bench_champion_ids = data
+                .snapshot
+                .my_team
+                .iter()
+                .filter_map(|player| player.champion_id)
+                .collect();
+            if phase == P::ChampSelect {
+                view_model.hud2_selected_slot = Some(0);
+            }
+            self.send_vm(view_model);
+            self.rebuild_hud();
+            self.start_simulated_scout(data.snapshot, data.game_mode);
+        } else {
+            self.send_vm(view_model);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn start_simulated_scout(
+        &mut self,
+        snapshot: premade::TeamSnapshot,
+        game_mode: Option<String>,
+    ) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        let (enabled, options) = {
+            let config = self.config.lock();
+            (
+                config.premade_ingame,
+                ScoutOptions {
+                    threshold: config.premade_threshold,
+                    history_count: config.history_count,
+                    champion_data_enabled: config.champion_data,
+                    champion_data_mode: config.champion_data_mode,
+                    champion_data_source: config.champion_data_source,
+                },
+            )
+        };
+        if !enabled {
+            return;
+        }
+        if let Some(token) = self.scout_token.take() {
+            token.cancel();
+        }
+        let token = CancellationToken::new();
+        self.scout_token = Some(token.clone());
+        let event_tx = self.event_tx.clone();
+        let champion_data = self.champion_data.clone();
+        let repository = self.match_repository.clone();
+        let static_data = self.static_data.clone();
+        let icons = self.icon_service.clone();
+        self.tasks.spawn(async move {
+            let scout =
+                ScoutService::new(api, event_tx, champion_data, repository, static_data, icons);
+            scout
+                .execute_full_scout(snapshot, options, game_mode, token)
+                .await;
+        });
     }
 
     async fn handle_bench_click(&mut self, slot: usize, champion_id: i64) {
@@ -1051,7 +1249,7 @@ impl MainLoop {
         let event_tx = self.event_tx.clone();
         let history_count = self.config.lock().history_count;
         self.tasks.spawn(async move {
-            if let Some(panel) = last_match::load(
+            if let Some(data) = last_match::load(
                 &api,
                 &static_data,
                 &match_repository,
@@ -1060,7 +1258,7 @@ impl MainLoop {
             )
             .await
             {
-                let _ = event_tx.send(AppEvent::LastMatch { panel }).await;
+                let _ = event_tx.send(AppEvent::LastMatch { data }).await;
             }
         });
     }

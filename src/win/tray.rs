@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::win::overlay::WindowState;
 use crate::win::{events, winapi};
+#[cfg(debug_assertions)]
+use lol_lcu_core::app::event::DebugPhase;
 use lol_lcu_core::app::event::{AppEvent, TrayAction};
 use lol_lcu_core::app::viewmodel::{HudFontRole, HudPalettePreset};
 
@@ -51,6 +53,9 @@ pub const ID_FONT_LINE_LOOSE: usize = 3032;
 pub const ID_FONT_BENCH_SMALL: usize = 3040;
 pub const ID_FONT_BENCH_NORMAL: usize = 3041;
 pub const ID_FONT_BENCH_LARGE: usize = 3042;
+#[cfg(debug_assertions)]
+pub const ID_DEBUG_PHASE_BASE: usize = 4001;
+
 pub const ID_PALETTE_CLASSIC: usize = 3101;
 pub const ID_PALETTE_HIGH_CONTRAST: usize = 3102;
 pub const ID_PALETTE_SOFT: usize = 3103;
@@ -250,6 +255,20 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
         );
         append_submenu(menu, "功能开关", toggle_menu);
 
+        #[cfg(debug_assertions)]
+        {
+            let debug_menu = CreatePopupMenu().expect("无法创建调试阶段子菜单");
+            for (index, phase) in DebugPhase::ALL.iter().enumerate() {
+                append_check(
+                    debug_menu,
+                    ID_DEBUG_PHASE_BASE + index,
+                    phase.label(),
+                    state.view_model.current_phase == phase.gameflow(),
+                );
+            }
+            append_submenu(menu, "调试：模拟阶段", debug_menu);
+        }
+
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let quit_title = winapi::to_wide("退出程序");
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(quit_title.as_ptr()));
@@ -277,6 +296,18 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
 }
 
 fn handle_menu_command(state: &WindowState, id: usize) {
+    #[cfg(debug_assertions)]
+    if let Some(index) = id
+        .checked_sub(ID_DEBUG_PHASE_BASE)
+        .filter(|index| *index < DebugPhase::ALL.len())
+    {
+        events::try_send(
+            &state.event_tx,
+            AppEvent::TrayAction(TrayAction::DebugPhase(DebugPhase::ALL[index])),
+        );
+        return;
+    }
+
     match id {
         ID_FIX_WINDOW => {
             events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::FixWindow));

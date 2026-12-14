@@ -2,9 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::app::viewmodel::{
-    AugmentColumn, HudFontRole, HudPalettePreset, HudRow, LastMatchPanel, ScoreRow,
-};
+use crate::app::last_match::LastMatchData;
+use crate::app::viewmodel::{AugmentColumn, HudFontRole, HudPalettePreset, HudRow, ScoreRow};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
 use crate::providers::champion_data::ChampionDataSnapshot;
@@ -53,8 +52,8 @@ pub enum AppEvent {
         target: ScoutTarget,
     },
 
-    /// 上一局战绩面板内容。
-    LastMatch { panel: LastMatchPanel },
+    /// 上一局战绩面板与模拟快照。
+    LastMatch { data: LastMatchData },
 
     /// 当前对局的英雄数据快照。
     ChampionData(Arc<ChampionDataSnapshot>),
@@ -108,6 +107,77 @@ pub enum ScoutTarget {
     EnemyTeam,
 }
 
+/// 调试构建下可模拟的游戏阶段。
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugPhase {
+    None,
+    Lobby,
+    Matchmaking,
+    ReadyCheck,
+    ChampSelect,
+    GameStart,
+    InProgress,
+    Reconnect,
+    WaitingForStats,
+    PreEndOfGame,
+    EndOfGame,
+    TerminatedInError,
+}
+
+#[cfg(debug_assertions)]
+impl DebugPhase {
+    pub const ALL: [Self; 12] = [
+        Self::None,
+        Self::Lobby,
+        Self::Matchmaking,
+        Self::ReadyCheck,
+        Self::ChampSelect,
+        Self::GameStart,
+        Self::InProgress,
+        Self::Reconnect,
+        Self::WaitingForStats,
+        Self::PreEndOfGame,
+        Self::EndOfGame,
+        Self::TerminatedInError,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None（已连接）",
+            Self::Lobby => "Lobby（房间）",
+            Self::Matchmaking => "Matchmaking（匹配中）",
+            Self::ReadyCheck => "ReadyCheck（就绪）",
+            Self::ChampSelect => "ChampSelect（选人）",
+            Self::GameStart => "GameStart（加载）",
+            Self::InProgress => "InProgress（对局中）",
+            Self::Reconnect => "Reconnect（重连）",
+            Self::WaitingForStats => "WaitingForStats（等待结算）",
+            Self::PreEndOfGame => "PreEndOfGame（结算前）",
+            Self::EndOfGame => "EndOfGame（结算）",
+            Self::TerminatedInError => "TerminatedInError（异常结束）",
+        }
+    }
+
+    pub fn gameflow(self) -> &'static str {
+        use crate::lcu::api::gameflow;
+        match self {
+            Self::None => gameflow::NONE,
+            Self::Lobby => gameflow::LOBBY,
+            Self::Matchmaking => gameflow::MATCHMAKING,
+            Self::ReadyCheck => gameflow::READY_CHECK,
+            Self::ChampSelect => gameflow::CHAMP_SELECT,
+            Self::GameStart => gameflow::GAME_START,
+            Self::InProgress => gameflow::IN_PROGRESS,
+            Self::Reconnect => gameflow::RECONNECT,
+            Self::WaitingForStats => gameflow::WAITING_FOR_STATS,
+            Self::PreEndOfGame => gameflow::PRE_END_OF_GAME,
+            Self::EndOfGame => gameflow::END_OF_GAME,
+            Self::TerminatedInError => gameflow::TERMINATED_IN_ERROR,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ReloadUx,
@@ -121,7 +191,12 @@ pub enum TrayAction {
     ToggleChampionData,
     TogglePremadeChamp,
     ToggleMemoryMonitor,
-    SetHudFont { role: HudFontRole, size: i32 },
+    SetHudFont {
+        role: HudFontRole,
+        size: i32,
+    },
     SetHudPalette(HudPalettePreset),
     Exit,
+    #[cfg(debug_assertions)]
+    DebugPhase(DebugPhase),
 }

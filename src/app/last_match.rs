@@ -9,10 +9,20 @@ use futures_util::future::join_all;
 use crate::analysis::player as player_analysis;
 use crate::app::icons::IconService;
 use crate::app::matches::MatchRepository;
+use crate::app::premade::{PlayerInfo, TeamSnapshot};
 use crate::app::viewmodel::{GameIcon, LastMatchPanel, LastMatchRow, LastMatchTeam};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::{MatchData, MatchParticipant};
 use crate::providers::static_data::{StaticData, StaticDataService};
+
+/// 上一局数据：展示面板 + 供调试模拟使用的玩家快照。
+#[derive(Debug, Clone)]
+pub struct LastMatchData {
+    pub panel: LastMatchPanel,
+    pub snapshot: TeamSnapshot,
+    pub game_mode: Option<String>,
+    pub my_puuid: String,
+}
 
 /// 拉取当前召唤师的最近一局并生成结构化面板。
 pub async fn load(
@@ -21,7 +31,7 @@ pub async fn load(
     repository: &MatchRepository,
     icons: &IconService,
     history_count: usize,
-) -> Option<LastMatchPanel> {
+) -> Option<LastMatchData> {
     let summoner = api.get_current_summoner().await.ok()?;
     let puuid = summoner.get("puuid")?.as_str()?.to_owned();
 
@@ -93,7 +103,7 @@ fn build(
     data: &StaticData,
     icons: &HashMap<i64, Arc<GameIcon>>,
     champion_icons: &HashMap<i64, Arc<GameIcon>>,
-) -> LastMatchPanel {
+) -> LastMatchData {
     let me = game.participant_for(puuid);
     let my_team = me.and_then(|participant| participant.team_id);
     let win = me.is_some_and(|participant| participant.stats.win);
@@ -170,7 +180,53 @@ fn build(
         .collect();
 
     teams.sort_by_key(|team| Reverse(team.is_my_team));
-    LastMatchPanel { title, teams }
+
+    let my_team_id = me.and_then(|participant| participant.team_id);
+    let mut my_team = Vec::new();
+    let mut their_team = Vec::new();
+    let mut ordered: Vec<&MatchParticipant> = game.participants.iter().collect();
+    ordered.sort_by_key(|participant| participant.participant_id);
+    for participant in ordered {
+        let name = game.identity_name(participant.participant_id);
+        let display_name = if name.is_empty() {
+            champion_name(data, participant.champion_id.unwrap_or(0))
+        } else {
+            name
+        };
+        let info = PlayerInfo {
+            puuid: game
+                .participant_puuid(participant.participant_id)
+                .unwrap_or_default()
+                .to_owned(),
+            display_name,
+            champion_id: participant.champion_id,
+        };
+        if participant.team_id == my_team_id {
+            my_team.push(info);
+        } else {
+            their_team.push(info);
+        }
+    }
+    let my_side = my_team_id.map(|team| team as u32);
+    let their_side = game
+        .participants
+        .iter()
+        .find(|participant| participant.team_id != my_team_id)
+        .and_then(|participant| participant.team_id)
+        .map(|team| team as u32);
+    let snapshot = TeamSnapshot {
+        my_team,
+        their_team,
+        my_side,
+        their_side,
+    };
+
+    LastMatchData {
+        panel: LastMatchPanel { title, teams },
+        snapshot,
+        game_mode: game.game_mode.clone(),
+        my_puuid: puuid.to_owned(),
+    }
 }
 
 fn champion_name(data: &StaticData, champion_id: i64) -> String {
