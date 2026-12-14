@@ -57,6 +57,7 @@ impl ScoutService {
             .send(AppEvent::ScoutResult {
                 puuid: "TEAM_PREMADE".to_string(),
                 content: premade_message,
+                grade: None,
                 target: ScoutTarget::Premade,
             })
             .await;
@@ -76,8 +77,8 @@ impl ScoutService {
                     if token_clone.is_cancelled() {
                         return None;
                     }
-                    let content = Self::scout_player(&api_clone, &puuid, &name).await;
-                    Some((puuid, content, target))
+                    let (content, grade) = Self::scout_player(&api_clone, &puuid, &name).await;
+                    Some((puuid, content, grade, target))
                 });
             }
         }
@@ -86,11 +87,12 @@ impl ScoutService {
             if token.is_cancelled() {
                 break;
             }
-            if let Some((puuid, content, target)) = res {
+            if let Some((puuid, content, grade, target)) = res {
                 let _ = event_tx
                     .send(AppEvent::ScoutResult {
                         puuid,
                         content,
+                        grade,
                         target,
                     })
                     .await;
@@ -99,11 +101,11 @@ impl ScoutService {
         info!("[Scout] 分析任务结束");
     }
 
-    async fn scout_player(api: &LcuClient, puuid: &str, name: &str) -> String {
+    async fn scout_player(api: &LcuClient, puuid: &str, name: &str) -> (String, Option<String>) {
         // 1. 获取战绩摘要 (最近 8 场)
         let history = match api.get_match_history(puuid, 8).await {
             Ok(v) => v,
-            Err(_) => return format!("-- {} 评分:获取战绩失败", name),
+            Err(_) => return (format!("-- {} 评分:获取战绩失败", name), None),
         };
 
         let games = history
@@ -118,7 +120,7 @@ impl ScoutService {
             .and_then(|v| v.as_array());
 
         let Some(matches) = games else {
-            return format!("-- {} 评分:无战绩数据", name);
+            return (format!("-- {} 评分:无战绩数据", name), None);
         };
 
         // 2. 并发获取每场比赛的详细数据 (用于计算伤害占比等)
@@ -147,16 +149,19 @@ impl ScoutService {
 
         if let Some(rating) = prophet::calculate_player_rating(puuid, analysis_data) {
             let grade = prophet::get_grade_name(rating.score);
-            return format!(
-                "{} {} 评分:{:.1} KDA:{:.1} 胜率:{:.0}%",
-                grade,
-                name,
-                rating.score,
-                rating.avg_kda,
-                rating.win_rate * 100.0
+            return (
+                format!(
+                    "{} {} 评分:{:.1} KDA:{:.1} 胜率:{:.0}%",
+                    grade,
+                    name,
+                    rating.score,
+                    rating.avg_kda,
+                    rating.win_rate * 100.0
+                ),
+                Some(grade.to_owned()),
             );
         }
 
-        format!("-- {} 评分:计算失败", name)
+        (format!("-- {} 评分:计算失败", name), None)
     }
 }

@@ -1,18 +1,14 @@
 //! 战利品扫描与领取。
 
 use std::fmt::Write;
+use std::sync::Arc;
 
 use tracing::{debug, error, info};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDOK, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
-};
 
+use crate::app::ports::UiPort;
 use crate::lcu::api::LcuClient;
-use crate::win::winapi;
 
-pub async fn handle_find_forgotten_loot(api: LcuClient) {
+pub async fn handle_find_forgotten_loot(api: LcuClient, ui: Arc<dyn UiPort>) {
     let loot_payload = match api.get_player_loot().await {
         Ok(v) => v,
         Err(e) => {
@@ -63,17 +59,7 @@ pub async fn handle_find_forgotten_loot(api: LcuClient) {
     }
 
     if claimable.is_empty() {
-        // SAFETY: MessageBoxW 只读取以 NUL 结尾的 UTF-16 缓冲区，缓冲区在调用期间存活。
-        unsafe {
-            let text = winapi::to_wide("没有发现可领取的遗忘资源。");
-            let caption = winapi::to_wide("战利品检查");
-            MessageBoxW(
-                HWND::default(),
-                PCWSTR(text.as_ptr()),
-                PCWSTR(caption.as_ptr()),
-                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
-            );
-        }
+        ui.notify("战利品检查", "没有发现可领取的遗忘资源。");
         return;
     }
 
@@ -84,20 +70,7 @@ pub async fn handle_find_forgotten_loot(api: LcuClient) {
 
     let message = format!("发现以下可领取资源：\n\n{loot_list}\n是否立即找回？");
 
-    let confirm = {
-        // SAFETY: MessageBoxW 只读取以 NUL 结尾的 UTF-16 缓冲区，缓冲区在调用期间存活。
-        unsafe {
-            let text = winapi::to_wide(&message);
-            let caption = winapi::to_wide("找回遗忘的东西");
-            let result = MessageBoxW(
-                HWND::default(),
-                PCWSTR(text.as_ptr()),
-                PCWSTR(caption.as_ptr()),
-                MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
-            );
-            result == IDOK
-        }
-    };
+    let confirm = ui.confirm("找回遗忘的东西", &message);
 
     if confirm {
         info!("正在开始找回战利品...");

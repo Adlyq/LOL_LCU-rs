@@ -7,8 +7,6 @@
 //! - 复杂业务逻辑（retry、状态判断）放在 `app` 层；
 //! - 错误统一包装为 `LcuApiError`。
 
-#![expect(dead_code, reason = "LCU API 按领域提供完整封装，部分方法当前未被调用")]
-
 use anyhow::Result;
 use reqwest::{Client, Response};
 use serde_json::Value;

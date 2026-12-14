@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::win::overlay::WindowState;
 use crate::win::{base, winapi};
+use lol_lcu_core::app::viewmodel::HudRowKind;
 
 pub unsafe extern "system" fn hud_wnd_proc(
     hwnd: HWND,
@@ -131,34 +132,28 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         }
 
         // 渲染列表内容
-        for line in &state.view_model.hud1_lines {
-            let color = if line.contains("通天代") {
-                base::rgb(255, 215, 0)
-            } else if line.contains("小代") {
-                base::rgb(255, 100, 255)
-            } else if line.contains("上等马") {
-                base::rgb(255, 80, 80)
-            } else if line.contains("中等马") {
-                base::rgb(100, 255, 100)
-            } else if line.contains("获取失败") || line.contains("加载中") {
-                base::rgb(120, 120, 120)
-            } else if line.contains("[蓝方]") || line.contains("[我方评分]") {
-                base::rgb(100, 149, 237)
-            } else if line.contains("[红方]") || line.contains("[敌方评分]") {
-                base::rgb(255, 69, 0)
-            } else if line.starts_with('[') {
-                base::rgb(0, 255, 255)
-            } else {
-                base::rgb(200, 200, 200)
+        for row in &state.view_model.hud1_lines {
+            let color = match &row.kind {
+                HudRowKind::MyTeamHeader => base::rgb(100, 149, 237),
+                HudRowKind::EnemyTeamHeader => base::rgb(255, 69, 0),
+                HudRowKind::Premade | HudRowKind::Info => base::rgb(200, 200, 200),
+                HudRowKind::Score { grade, .. } => match grade.as_deref() {
+                    Some("通天代") => base::rgb(255, 215, 0),
+                    Some("小代") => base::rgb(255, 100, 255),
+                    Some("上等马") => base::rgb(255, 80, 80),
+                    Some("中等马") => base::rgb(100, 255, 100),
+                    Some(_) => base::rgb(200, 200, 200),
+                    None => base::rgb(120, 120, 120),
+                },
             };
 
-            let font = if line.contains("评分:") {
+            let font = if matches!(row.kind, HudRowKind::Score { .. }) {
                 prophet_font
             } else {
                 font
             };
             let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(memory_dc, line, x, y, color);
+            draw_optimized_stroked_text(memory_dc, &row.text, x, y, color);
             SelectObject(memory_dc, old_font);
             y += 24;
         }

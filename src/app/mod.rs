@@ -4,6 +4,7 @@ pub mod config;
 pub mod event;
 pub mod handlers;
 pub mod main_loop;
+pub mod ports;
 pub mod premade;
 pub mod prophet;
 pub mod scout;

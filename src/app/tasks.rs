@@ -5,6 +5,7 @@
 //! - 客户端窗口比例自动修复 (独立运行)。
 //! - Overlay 坐标同步监控。
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
@@ -13,11 +14,15 @@ use tracing::{info, warn};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::AppEvent;
+use crate::app::ports::WindowPort;
 use crate::lcu::api::LcuClient;
-use crate::win::winapi;
 
 /// 窗口比例修复循环：独立运行，直接调用 `WinAPI` 修复客户端异常，不干预助手逻辑。
-pub async fn window_fix_loop(api: LcuClient, token: CancellationToken) {
+pub async fn window_fix_loop(
+    api: LcuClient,
+    window: Arc<dyn WindowPort>,
+    token: CancellationToken,
+) {
     loop {
         if token.is_cancelled() {
             break;
@@ -25,10 +30,7 @@ pub async fn window_fix_loop(api: LcuClient, token: CancellationToken) {
 
         // 获取缩放比例并执行静默修复
         if let Ok(zoom) = api.get_riotclient_zoom_scale().await {
-            if let Some(target) = winapi::find_lcu_window() {
-                // 直接修复，不发送事件
-                winapi::fix_lcu_window_by_zoom(target, zoom, false);
-            }
+            window.fix_lcu_window(zoom, false);
         }
 
         tokio::select! {
@@ -41,6 +43,7 @@ pub async fn window_fix_loop(api: LcuClient, token: CancellationToken) {
 /// Overlay 坐标同步循环：专门为助手 UI 提供 LCU 窗口的实时位置快照。
 pub async fn window_position_monitor_loop(
     event_tx: mpsc::Sender<AppEvent>,
+    window: Arc<dyn WindowPort>,
     token: CancellationToken,
 ) {
     loop {
@@ -48,17 +51,15 @@ pub async fn window_position_monitor_loop(
             break;
         }
 
-        if let Some(target) = winapi::find_lcu_window() {
-            if let Some(window_rect) = winapi::get_window_rect(target) {
-                // 仅发送位置更新事件，驱动 ViewModel 变更
-                let _ = event_tx.try_send(AppEvent::WindowRectUpdated {
-                    x: window_rect.left,
-                    y: window_rect.top,
-                    width: window_rect.right - window_rect.left,
-                    height: window_rect.bottom - window_rect.top,
-                    zoom_scale: 1.0, // 坐标同步不关心缩放修复
-                });
-            }
+        if let Some(window_rect) = window.lcu_window_rect() {
+            // 仅发送位置更新事件，驱动 ViewModel 变更
+            let _ = event_tx.try_send(AppEvent::WindowRectUpdated {
+                x: window_rect.x,
+                y: window_rect.y,
+                width: window_rect.width,
+                height: window_rect.height,
+                zoom_scale: 1.0, // 坐标同步不关心缩放修复
+            });
         }
 
         tokio::select! {

@@ -17,9 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_USER,
 };
 
-use crate::app::event::{AppEvent, TrayAction};
 use crate::win::overlay::WindowState;
 use crate::win::winapi;
+use lol_lcu_core::app::event::{AppEvent, TrayAction};
 
 pub const WM_TRAY_ICON: u32 = WM_USER + 100;
 pub const TRAY_UID: u32 = 1;
@@ -92,7 +92,6 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
         {
-            let config = state.config.lock();
             let add_check_item = |id: usize, text: &str, checked: bool| {
                 let mut flags = MF_STRING;
                 if checked {
@@ -101,14 +100,26 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
                 let title = winapi::to_wide(text);
                 let _ = AppendMenuW(menu, flags, id, PCWSTR(title.as_ptr()));
             };
-            add_check_item(ID_AUTO_ACCEPT, "自动接受对局", config.auto_accept_enabled);
-            add_check_item(ID_AUTO_HONOR, "自动点赞跳过", config.auto_honor_skip);
+            add_check_item(
+                ID_AUTO_ACCEPT,
+                "自动接受对局",
+                state.view_model.auto_accept_enabled,
+            );
+            add_check_item(
+                ID_AUTO_HONOR,
+                "自动点赞跳过",
+                state.view_model.auto_honor_skip,
+            );
             add_check_item(
                 ID_PREMADE_CHAMP,
                 "选人阶段组队分析",
-                config.premade_champ_select,
+                state.view_model.premade_champ_select,
             );
-            add_check_item(ID_MEMORY_MONITOR, "内存监控自动重载", config.memory_monitor);
+            add_check_item(
+                ID_MEMORY_MONITOR,
+                "内存监控自动重载",
+                state.view_model.memory_monitor,
+            );
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

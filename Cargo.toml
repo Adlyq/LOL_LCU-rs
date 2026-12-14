@@ -3,6 +3,10 @@ name = "rust_app"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "lol_lcu_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lol_lcu"
 path = "src/main.rs"

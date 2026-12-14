@@ -11,7 +11,7 @@ pub struct ViewModel {
     /// HUD1 显示的标题 (如 "对局就绪")。
     pub hud1_title: String,
     /// HUD1 显示的内容行 (如 Prophet 评分)。
-    pub hud1_lines: Vec<String>,
+    pub hud1_lines: Vec<HudRow>,
 
     /// HUD2 (板凳席) 是否显示。
     pub hud2_visible: bool,
@@ -27,6 +27,34 @@ pub struct ViewModel {
     /// 连接状态。
     pub is_connected: bool,
     pub current_phase: String,
+
+    /// 配置快照：供托盘菜单只读展示，写操作仍走命令。
+    pub auto_accept_enabled: bool,
+    pub auto_honor_skip: bool,
+    pub premade_champ_select: bool,
+    pub memory_monitor: bool,
+}
+
+/// HUD1 的一行文本及其展示类别。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudRow {
+    pub text: String,
+    pub kind: HudRowKind,
+}
+
+/// HUD1 行的展示语义：业务层标注，UI 只负责映射样式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HudRowKind {
+    /// 预组队分析的普通行。
+    Premade,
+    /// 空白分隔行。
+    Info,
+    /// 我方评分区标题。
+    MyTeamHeader,
+    /// 敌方评分区标题。
+    EnemyTeamHeader,
+    /// 玩家评分行；`grade` 由 Prophet 评分给出。
+    Score { enemy: bool, grade: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

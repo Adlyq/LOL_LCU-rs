@@ -616,3 +616,31 @@ pub fn format_premade_message(
 
     parts.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::extract_teams_from_session;
+
+    #[test]
+    fn extracts_both_teams_and_sides_from_champ_select_session() {
+        let session = json!({
+            "myTeam": [
+                { "puuid": "mine", "gameName": "Blue", "tagLine": "001", "team": 100 }
+            ],
+            "theirTeam": [
+                { "puuid": "enemy", "displayName": "Red", "team": 200 }
+            ]
+        });
+
+        let snapshot = extract_teams_from_session(&session);
+
+        assert_eq!(snapshot.my_team.len(), 1, "我方应解析出一名玩家");
+        assert_eq!(snapshot.my_team[0].display_name, "Blue#001");
+        assert_eq!(snapshot.their_team.len(), 1, "敌方应解析出一名玩家");
+        assert_eq!(snapshot.their_team[0].display_name, "Red");
+        assert_eq!(snapshot.my_side, Some(100), "我方阵营应为 100");
+        assert_eq!(snapshot.their_side, Some(200), "敌方阵营应为 200");
+    }
+}

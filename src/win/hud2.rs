@@ -16,9 +16,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT, ULW_ALPHA, WM_LBUTTONDOWN, WM_NCHITTEST,
 };
 
-use crate::app::event::AppEvent;
 use crate::win::base;
 use crate::win::overlay::WindowState;
+use lol_lcu_core::app::event::AppEvent;
 
 // 布局常量 (1920x1080 模板)
 const TEMPLATE_W: f64 = 1920.0;

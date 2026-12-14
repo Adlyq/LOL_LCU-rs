@@ -11,32 +11,32 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tracing::info;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_F1;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, LoadCursorW, PostMessageW, PostQuitMessage, PostThreadMessageW,
+    GetSystemMetrics, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW,
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    TranslateMessage, UnhookWindowsHookEx, GWLP_USERDATA, HC_ACTION, HWND_TOPMOST, IDC_ARROW,
-    KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    TranslateMessage, UnhookWindowsHookEx, GWLP_USERDATA, HC_ACTION, HWND_TOPMOST, IDC_ARROW, IDOK,
+    KBDLLHOOKSTRUCT, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+    MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_QUIT, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::app::config::SharedConfig;
-use crate::app::event::AppEvent;
-use crate::app::viewmodel::ViewModel;
 use crate::win::base::SendHwnd;
 use crate::win::{hud1, hud2, tray, winapi};
+use lol_lcu_core::app::event::AppEvent;
+use lol_lcu_core::app::ports::UiPort;
+use lol_lcu_core::app::viewmodel::ViewModel;
 
 pub const WM_VM_UPDATED: u32 = WM_USER + 101;
 pub const WM_VM_SHUTDOWN: u32 = WM_USER + 102;
 
 pub struct WindowState {
     pub view_model: ViewModel,
-    pub config: SharedConfig,
     pub event_tx: mpsc::Sender<AppEvent>,
     pub window_width: i32,
     pub window_height: i32,
@@ -45,6 +45,40 @@ pub struct WindowState {
 #[derive(Clone)]
 pub struct OverlaySender {
     pub hud_hwnd: SendHwnd,
+}
+
+impl UiPort for OverlaySender {
+    fn wake(&self) {
+        self.wake_up();
+    }
+
+    fn notify(&self, title: &str, message: &str) {
+        // SAFETY: 消息与标题缓冲区在调用期间存活，MessageBoxW 只读取它们。
+        unsafe {
+            let text = winapi::to_wide(message);
+            let caption = winapi::to_wide(title);
+            MessageBoxW(
+                HWND::default(),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(caption.as_ptr()),
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+            );
+        }
+    }
+
+    fn confirm(&self, title: &str, message: &str) -> bool {
+        // SAFETY: 同上，MessageBoxW 只读取以 NUL 结尾的 UTF-16 缓冲区。
+        unsafe {
+            let text = winapi::to_wide(message);
+            let caption = winapi::to_wide(title);
+            MessageBoxW(
+                HWND::default(),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(caption.as_ptr()),
+                MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
+            ) == IDOK
+        }
+    }
 }
 
 impl OverlaySender {
@@ -82,7 +116,6 @@ impl Overlay {
 }
 
 pub fn spawn_overlay_thread(
-    config: SharedConfig,
     event_tx: mpsc::Sender<AppEvent>,
     view_model_rx: watch::Receiver<ViewModel>,
 ) -> Overlay {
@@ -93,7 +126,7 @@ pub fn spawn_overlay_thread(
         .name("overlay-ui".to_owned())
         .spawn(move || {
             let mut view_model_rx = view_model_rx;
-            overlay_message_loop(&config, &event_tx, &mut view_model_rx, &hwnd_tx);
+            overlay_message_loop(&event_tx, &mut view_model_rx, &hwnd_tx);
         })
         .expect("启动 UI 线程失败");
 
@@ -108,7 +141,6 @@ static HOOK_TX: OnceLock<mpsc::Sender<AppEvent>> = OnceLock::new();
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 fn overlay_message_loop(
-    config: &SharedConfig,
     event_tx: &mpsc::Sender<AppEvent>,
     view_model_rx: &mut watch::Receiver<ViewModel>,
     hwnd_tx: &std_mpsc::Sender<SendHwnd>,
@@ -201,7 +233,6 @@ fn overlay_message_loop(
 
     let state = Box::into_raw(Box::new(WindowState {
         view_model: ViewModel::default(),
-        config: config.clone(),
         event_tx: event_tx.clone(),
         window_width: 1,
         window_height: 1,

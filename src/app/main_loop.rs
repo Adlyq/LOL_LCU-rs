@@ -13,21 +13,39 @@ use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::{AppEvent, ScoutTarget, TimerId, TrayAction};
+use crate::app::ports::{UiPort, WindowPort};
 use crate::app::scout::ScoutService;
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
-use crate::app::viewmodel::ViewModel;
+use crate::app::viewmodel::{HudRow, HudRowKind, ViewModel};
 use crate::app::{handlers, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::websocket::LcuEvent;
-use crate::win::overlay::OverlaySender;
-use crate::win::winapi;
+
+#[derive(Debug, Clone)]
+struct ScoreLine {
+    content: String,
+    grade: Option<String>,
+}
+
+/// `MainLoop` 的依赖集合，避免构造参数继续膨胀。
+pub struct MainLoopContext {
+    pub event_tx: mpsc::Sender<AppEvent>,
+    pub event_rx: mpsc::Receiver<AppEvent>,
+    pub view_model_tx: watch::Sender<ViewModel>,
+    pub ui: Arc<dyn UiPort>,
+    pub window: Arc<dyn WindowPort>,
+    pub state: Arc<Mutex<RuntimeState>>,
+    pub config: SharedConfig,
+    pub shutdown: CancellationToken,
+}
 
 pub struct MainLoop {
     event_tx: mpsc::Sender<AppEvent>,
     event_rx: mpsc::Receiver<AppEvent>,
     view_model_tx: watch::Sender<ViewModel>,
-    overlay_tx: OverlaySender,
+    ui: Arc<dyn UiPort>,
+    window: Arc<dyn WindowPort>,
     state: Arc<Mutex<RuntimeState>>,
     config: SharedConfig,
     api: Option<LcuClient>,
@@ -39,8 +57,8 @@ pub struct MainLoop {
 
     // 缓存分析结果以便重新排序渲染
     premade_message: String,
-    my_scores: HashMap<String, String>,
-    their_scores: HashMap<String, String>,
+    my_scores: HashMap<String, ScoreLine>,
+    their_scores: HashMap<String, ScoreLine>,
 
     shutdown: CancellationToken,
     tasks: TaskTracker,
@@ -52,20 +70,34 @@ pub struct MainLoop {
 }
 
 impl MainLoop {
-    pub fn new(
-        event_tx: mpsc::Sender<AppEvent>,
-        event_rx: mpsc::Receiver<AppEvent>,
-        view_model_tx: watch::Sender<ViewModel>,
-        overlay_tx: OverlaySender,
-        state: Arc<Mutex<RuntimeState>>,
-        config: SharedConfig,
-        shutdown: CancellationToken,
-    ) -> Self {
+    pub fn new(context: MainLoopContext) -> Self {
+        let MainLoopContext {
+            event_tx,
+            event_rx,
+            view_model_tx,
+            ui,
+            window,
+            state,
+            config,
+            shutdown,
+        } = context;
+        let initial_view_model = {
+            let config = config.lock();
+            let mut view_model = view_model_tx.borrow().clone();
+            view_model.auto_accept_enabled = config.auto_accept_enabled;
+            view_model.auto_honor_skip = config.auto_honor_skip;
+            view_model.premade_champ_select = config.premade_champ_select;
+            view_model.memory_monitor = config.memory_monitor;
+            view_model
+        };
+        let _ = view_model_tx.send(initial_view_model);
+
         Self {
             event_tx,
             event_rx,
             view_model_tx,
-            overlay_tx,
+            ui,
+            window,
             state,
             config,
             api: None,
@@ -85,7 +117,7 @@ impl MainLoop {
 
     fn send_vm(&self, view_model: ViewModel) {
         if self.view_model_tx.send(view_model).is_ok() {
-            self.overlay_tx.wake_up();
+            self.ui.wake();
         }
     }
 
@@ -126,15 +158,22 @@ impl MainLoop {
 
                     let window_fix_api = api.clone();
                     let window_fix_token = lcu_token.clone();
+                    let window_fix_port = self.window.clone();
                     self.tasks.spawn(async move {
-                        tasks::window_fix_loop(window_fix_api, window_fix_token).await;
+                        tasks::window_fix_loop(window_fix_api, window_fix_port, window_fix_token)
+                            .await;
                     });
 
                     let position_event_sender = self.event_tx.clone();
                     let position_token = lcu_token.clone();
+                    let position_window_port = self.window.clone();
                     self.tasks.spawn(async move {
-                        tasks::window_position_monitor_loop(position_event_sender, position_token)
-                            .await;
+                        tasks::window_position_monitor_loop(
+                            position_event_sender,
+                            position_window_port,
+                            position_token,
+                        )
+                        .await;
                     });
                 }
                 AppEvent::LcuDisconnected => {
@@ -199,9 +238,11 @@ impl MainLoop {
                 AppEvent::ScoutResult {
                     puuid,
                     content,
+                    grade,
                     target,
                 } => {
-                    self.handle_scout_result(puuid, content, target).await;
+                    self.handle_scout_result(puuid, content, grade, target)
+                        .await;
                 }
                 AppEvent::WindowRectUpdated {
                     x,
@@ -427,12 +468,21 @@ impl MainLoop {
                 if !auto_accept_enabled {
                     self.cancel_accept();
                 }
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.auto_accept_enabled = auto_accept_enabled;
+                self.send_vm(view_model);
             }
             TrayAction::ToggleAutoHonor => {
-                let mut config = self.config.lock();
-                config.auto_honor_skip = !config.auto_honor_skip;
-                info!("配置更新: 自动跳过点赞 -> {}", config.auto_honor_skip);
-                config.save();
+                let auto_honor_skip = {
+                    let mut config = self.config.lock();
+                    config.auto_honor_skip = !config.auto_honor_skip;
+                    info!("配置更新: 自动跳过点赞 -> {}", config.auto_honor_skip);
+                    config.save();
+                    config.auto_honor_skip
+                };
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.auto_honor_skip = auto_honor_skip;
+                self.send_vm(view_model);
             }
             TrayAction::TogglePremadeChamp => {
                 let is_disabled = {
@@ -448,15 +498,25 @@ impl MainLoop {
                         token.cancel();
                     }
                     self.reset_scout_results();
-                    let view_model = self.view_model_tx.borrow().clone();
-                    self.send_vm(view_model);
                 }
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.premade_champ_select = !is_disabled;
+                if is_disabled {
+                    view_model.hud1_lines.clear();
+                }
+                self.send_vm(view_model);
             }
             TrayAction::ToggleMemoryMonitor => {
-                let mut config = self.config.lock();
-                config.memory_monitor = !config.memory_monitor;
-                info!("配置更新: 内存监控重载 -> {}", config.memory_monitor);
-                config.save();
+                let memory_monitor = {
+                    let mut config = self.config.lock();
+                    config.memory_monitor = !config.memory_monitor;
+                    info!("配置更新: 内存监控重载 -> {}", config.memory_monitor);
+                    config.save();
+                    config.memory_monitor
+                };
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.memory_monitor = memory_monitor;
+                self.send_vm(view_model);
             }
             TrayAction::Exit => {
                 info!("执行程序退出...");
@@ -465,9 +525,7 @@ impl MainLoop {
             TrayAction::FixWindow => {
                 if let Some(api) = &self.api {
                     if let Ok(zoom) = api.get_riotclient_zoom_scale().await {
-                        if let Some(target) = winapi::find_lcu_window() {
-                            let _ = winapi::fix_lcu_window_by_zoom(target, zoom, true);
-                        }
+                        self.window.fix_lcu_window(zoom, true);
                     }
                 }
             }
@@ -484,8 +542,9 @@ impl MainLoop {
             TrayAction::FindForgottenLoot => {
                 if let Some(api) = &self.api {
                     let loot_api = api.clone();
+                    let loot_ui = self.ui.clone();
                     self.tasks.spawn(async move {
-                        handlers::handle_find_forgotten_loot(loot_api).await;
+                        handlers::handle_find_forgotten_loot(loot_api, loot_ui).await;
                     });
                 }
             }
@@ -668,40 +727,83 @@ impl MainLoop {
         }
     }
 
-    async fn handle_scout_result(&mut self, puuid: String, content: String, target: ScoutTarget) {
+    async fn handle_scout_result(
+        &mut self,
+        puuid: String,
+        content: String,
+        grade: Option<String>,
+        target: ScoutTarget,
+    ) {
         match target {
             ScoutTarget::Premade => self.premade_message = content,
             ScoutTarget::MyTeam => {
-                self.my_scores.insert(puuid, content);
+                self.my_scores.insert(puuid, ScoreLine { content, grade });
             }
             ScoutTarget::EnemyTeam => {
-                self.their_scores.insert(puuid, content);
+                self.their_scores
+                    .insert(puuid, ScoreLine { content, grade });
             }
         }
 
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
         if !self.premade_message.is_empty() {
             for line in self.premade_message.lines() {
-                lines.push(line.to_string());
+                let kind = if line.is_empty() {
+                    HudRowKind::Info
+                } else {
+                    HudRowKind::Premade
+                };
+                rows.push(HudRow {
+                    text: line.to_string(),
+                    kind,
+                });
             }
-            lines.push(String::new());
+            rows.push(HudRow {
+                text: String::new(),
+                kind: HudRowKind::Info,
+            });
         }
         if !self.my_scores.is_empty() {
-            lines.push("[我方评分]".to_string());
-            let mut my_list: Vec<_> = self.my_scores.values().cloned().collect();
-            my_list.sort();
-            lines.extend(my_list);
+            rows.push(HudRow {
+                text: "[我方评分]".to_string(),
+                kind: HudRowKind::MyTeamHeader,
+            });
+            let mut my_lines: Vec<&ScoreLine> = self.my_scores.values().collect();
+            my_lines.sort_by(|left, right| left.content.cmp(&right.content));
+            for line in my_lines {
+                rows.push(HudRow {
+                    text: line.content.clone(),
+                    kind: HudRowKind::Score {
+                        enemy: false,
+                        grade: line.grade.clone(),
+                    },
+                });
+            }
         }
         if !self.their_scores.is_empty() {
-            lines.push(String::new());
-            lines.push("[敌方评分]".to_string());
-            let mut their_list: Vec<_> = self.their_scores.values().cloned().collect();
-            their_list.sort();
-            lines.extend(their_list);
+            rows.push(HudRow {
+                text: String::new(),
+                kind: HudRowKind::Info,
+            });
+            rows.push(HudRow {
+                text: "[敌方评分]".to_string(),
+                kind: HudRowKind::EnemyTeamHeader,
+            });
+            let mut their_lines: Vec<&ScoreLine> = self.their_scores.values().collect();
+            their_lines.sort_by(|left, right| left.content.cmp(&right.content));
+            for line in their_lines {
+                rows.push(HudRow {
+                    text: line.content.clone(),
+                    kind: HudRowKind::Score {
+                        enemy: true,
+                        grade: line.grade.clone(),
+                    },
+                });
+            }
         }
 
         let mut view_model = self.view_model_tx.borrow().clone();
-        view_model.hud1_lines = lines;
+        view_model.hud1_lines = rows;
         self.send_vm(view_model);
     }
 

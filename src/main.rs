@@ -6,12 +6,10 @@
     reason = "共享状态需要在 tokio 任务、Win32 UI 线程与托盘之间传递，Arc 是当前实现的唯一所有者"
 )]
 
-mod app;
-mod lcu;
-mod logging;
 mod win;
 
 use std::process;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -26,14 +24,16 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
-use crate::app::event::AppEvent;
-use crate::app::main_loop::MainLoop;
-use crate::app::viewmodel::ViewModel;
-use crate::app::{config, state};
-use crate::lcu::api::LcuClient;
-use crate::lcu::connection;
-use crate::lcu::websocket::{self, LcuEvent};
 use crate::win::{overlay, winapi};
+use lol_lcu_core::app::event::AppEvent;
+use lol_lcu_core::app::main_loop::{MainLoop, MainLoopContext};
+use lol_lcu_core::app::ports::{UiPort, WindowPort};
+use lol_lcu_core::app::viewmodel::ViewModel;
+use lol_lcu_core::app::{config, state};
+use lol_lcu_core::lcu::api::LcuClient;
+use lol_lcu_core::lcu::connection;
+use lol_lcu_core::lcu::websocket::{self, LcuEvent};
+use lol_lcu_core::logging;
 
 // ── 单实例守卫 ───────────────────────────────────────────────────
 
@@ -118,22 +118,25 @@ async fn main() {
     let (view_model_tx, view_model_rx) = watch::channel(ViewModel::default());
 
     // 启动 UI 线程 (传入 view_model_rx 和 event_tx)
-    let mut overlay =
-        overlay::spawn_overlay_thread(config.clone(), event_tx.clone(), view_model_rx);
+    let mut overlay = overlay::spawn_overlay_thread(event_tx.clone(), view_model_rx);
 
     // 启动主逻辑循环
-    let mut main_loop = MainLoop::new(
-        event_tx.clone(),
+    let ui: Arc<dyn UiPort> = Arc::new(overlay.sender.clone());
+    let window: Arc<dyn WindowPort> = Arc::new(winapi::WinWindowPort);
+    let mut main_loop = MainLoop::new(MainLoopContext {
+        event_tx: event_tx.clone(),
         event_rx,
         view_model_tx,
-        overlay.sender.clone(),
-        state.clone(),
-        config.clone(),
-        shutdown.clone(),
-    );
+        ui,
+        window,
+        state: state.clone(),
+        config: config.clone(),
+        shutdown: shutdown.clone(),
+    });
     let mut main_loop_task = tokio::spawn(async move {
         main_loop.run().await;
     });
+    overlay.sender.wake_up();
 
     // 连接监控与退出信号：任一结束都触发整体关停。
     let mut connection_task = tokio::spawn(connection_monitor_loop(event_tx, shutdown.clone()));

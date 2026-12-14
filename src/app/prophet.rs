@@ -29,7 +29,6 @@ pub fn get_grade_name(score: f64) -> &'static str {
 // ── 数据模型 ─────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Clone)]
-#[expect(dead_code, reason = "评分结构保留完整字段，部分字段留给日志与后续展示")]
 pub struct PlayerPerformance {
     pub puuid: String,
     pub name: String,
@@ -41,7 +40,6 @@ pub struct PlayerPerformance {
 
 /// `AkariScore` 分项数据。
 #[derive(Debug, Default, Clone)]
-#[expect(dead_code, reason = "评分结构保留全部分项，便于调参与排查")]
 pub struct AkariScore {
     pub kda_score: f64,
     pub win_rate_score: f64,
@@ -314,4 +312,20 @@ pub fn calculate_player_rating(puuid: &str, matches: &[Value]) -> Option<PlayerP
         win_rate,
         count: valid_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_grade_name;
+
+    #[test]
+    fn grade_thresholds_match_the_documented_bands() {
+        assert_eq!(get_grade_name(35.0), "通天代", "35 分应为通天代");
+        assert_eq!(get_grade_name(31.0), "小代", "31 分应为小代");
+        assert_eq!(get_grade_name(27.0), "上等马", "27 分应为上等马");
+        assert_eq!(get_grade_name(23.0), "中等马", "23 分应为中等马");
+        assert_eq!(get_grade_name(19.0), "下等马", "19 分应为下等马");
+        assert_eq!(get_grade_name(15.0), "纯牛马", "15 分应为纯牛马");
+        assert_eq!(get_grade_name(14.9), "没有马", "低于 15 分应为没有马");
+    }
 }

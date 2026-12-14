@@ -28,6 +28,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_EX_LAYERED,
 };
 
+use lol_lcu_core::app::ports::{WindowPort, WindowRect};
+
+/// Win32 实现的窗口控制端口。
+pub struct WinWindowPort;
+
+impl WindowPort for WinWindowPort {
+    fn lcu_window_rect(&self) -> Option<WindowRect> {
+        let hwnd = find_lcu_window()?;
+        let rect = get_window_rect(hwnd)?;
+        Some(WindowRect {
+            x: rect.left,
+            y: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        })
+    }
+
+    fn fix_lcu_window(&self, zoom_scale: f64, forced: bool) {
+        if let Some(hwnd) = find_lcu_window() {
+            let _ = fix_lcu_window_by_zoom(hwnd, zoom_scale, forced);
+        }
+    }
+}
+
 // ── 工具函数 ──────────────────────────────────────────────────────
 
 pub(crate) fn to_wide(text: &str) -> Vec<u16> {

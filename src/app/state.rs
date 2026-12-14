@@ -53,6 +53,12 @@ impl RuntimeState {
     }
 }
 
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn new_shared_state() -> SharedState {
     Arc::new(Mutex::new(RuntimeState::new()))
 }
