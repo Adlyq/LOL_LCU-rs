@@ -33,6 +33,15 @@ cargo check --target x86_64-pc-windows-gnu
 - 用户配置：`%APPDATA%\lol-lcu\config.json`（缺失字段取默认值）。
 - 发布：推送 `v*` tag 后由 GitHub Actions 在 windows-latest 上构建并上传 exe。
 
+开发检查（与 CI 一致）：
+
+```bash
+cargo +nightly fmt --check
+cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
+```
+
+代码风格遵循 Google Rust Style Guide，机械规则固化在 `rustfmt.toml`、`clippy.toml` 和 `Cargo.toml` 的 `[lints.*]`。
+
 ## 架构
 
 单一事件总线 + 单向数据流：

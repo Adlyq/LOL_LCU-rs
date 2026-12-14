@@ -7,8 +7,8 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - `.cargo/config.toml` 固定 `target = "x86_64-pc-windows-msvc"`，所以 Linux 上裸跑 `cargo check` / `cargo build` 会直接失败。本地验证用交叉目标：`cargo check --target x86_64-pc-windows-gnu`；装了 mingw-w64 时 `cargo build --target x86_64-pc-windows-gnu` 也能产出可执行文件。
 - 包名是 `rust_app`，二进制是 `lol_lcu`（`[[bin]]`），产物在 `target/<target>/<profile>/lol_lcu.exe`。
 - 仓库没有任何测试用例（`cargo test` 无可跑内容），也没有可离线复现的运行路径。运行时行为只能在 Windows + 已登录的 LeagueClient 上手动验证；日志只输出到控制台，`RUST_LOG=debug` 才有细节，`trace` 会打 WS 原始报文。
-- CI 只在推送 `v*` tag 时用 windows-latest 构建 msvc release 并上传 exe（`.github/workflows/release.yml`），没有 PR 阶段的 check / lint / test 任务。
-- `cargo clippy --target x86_64-pc-windows-gnu` 当前有 6 个既有 warning（rustc 编译本身 0 warning），不要把既有 warning 当成自己的回归。
+- CI：`.github/workflows/ci.yml` 在 push/PR 上跑 clippy 与格式检查；`.github/workflows/release.yml` 只在推送 `v*` tag 时用 windows-latest 构建 msvc release 并上传 exe。
+- `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings` 必须 0 告警，`cargo +nightly fmt --check` 必须通过；CI 跑同样的检查（见「Rust 风格」）。
 
 ## 架构约束
 
@@ -33,6 +33,19 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。
+
+## Rust 风格（Google）
+
+机械规则由配置强制，提交前必须跑通：
+
+```bash
+cargo +nightly fmt --check                                      # rustfmt.toml，部分选项仅 nightly
+cargo clippy --target x86_64-pc-windows-gnu -- -D warnings      # Cargo.toml [lints.*] + clippy.toml
+```
+
+- 例外只能写成 `#[expect(clippy::lint, reason = "…")]`，不要裸 `#[allow]`，也不要改 lint 配置来消警告。
+- 工具查不到的约定：跨模块函数调用写成 `module::function()`，类型不加模块前缀；不用 glob 导入；每个模块顶部写 `//!`；`unsafe` 块必须有 `// SAFETY:`；必须 panic 时用 `expect` 写明原因；避免元组返回，用具名结构体。
+- `Arc` 在 `src/main.rs` 记录了一次 crate 级例外（跨 tokio 任务与 UI 线程共享状态）；新增共享所有权前先确认没有更简单的所有权结构。
 
 ## 约定
 
