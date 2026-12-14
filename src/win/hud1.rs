@@ -500,13 +500,13 @@ unsafe fn paint_last_match(
     const KDA_X: i32 = 220;
     const SCORE_X: i32 = 290;
     const DAMAGE_X: i32 = 360;
-    const DAMAGE_W: i32 = 150;
-    const TAKEN_X: i32 = 530;
-    const ITEMS_X: i32 = 680;
-    const TAKEN_BAR_W: i32 = 50;
+    const DAMAGE_W: i32 = 120;
+    const TAKEN_X: i32 = 490;
+    const TAKEN_W: i32 = 120;
+    const ITEMS_X: i32 = 620;
+    const DAMAGE_BAR_W: i32 = 96;
     const DAMAGE_BAR_H: i32 = 6;
     const DAMAGE_BAR_TOP: i32 = 23;
-    const BAR_H: i32 = 10;
     const ICON_SIZE: i32 = 22;
     const CHAMPION_ICON_SIZE: i32 = 26;
     const ICON_GAP: i32 = 2;
@@ -529,7 +529,7 @@ unsafe fn paint_last_match(
             (KDA_X, 70, "KDA", CellAlign::Right),
             (SCORE_X, 60, "评分", CellAlign::Right),
             (DAMAGE_X, DAMAGE_W, "伤害", CellAlign::Left),
-            (TAKEN_X, 150, "承伤", CellAlign::Left),
+            (TAKEN_X, TAKEN_W, "承伤", CellAlign::Left),
             (ITEMS_X, 150, "装备", CellAlign::Left),
         ] {
             draw_cell(hdc, label, x + column, y + 2, width, align, text_color, pen);
@@ -545,11 +545,12 @@ unsafe fn paint_last_match(
             draw_optimized_stroked_text(hdc, &team.name, x + ID_X, y + 2, team_color, pen);
             y += row_height;
 
-            let team_max_damage = team
+            let team_total_damage: f64 = team
                 .rows
                 .iter()
                 .map(|row| row.damage_physical + row.damage_magic + row.damage_true)
-                .fold(0.0, f64::max);
+                .sum();
+            let team_total_taken: f64 = team.rows.iter().map(|row| row.damage_taken).sum();
 
             for row in &team.rows {
                 if y + row_height > window_height {
@@ -610,9 +611,18 @@ unsafe fn paint_last_match(
                 );
 
                 let total_damage = row.damage_physical + row.damage_magic + row.damage_true;
+                let damage_share = if team_total_damage > 0.0 {
+                    total_damage / team_total_damage
+                } else {
+                    0.0
+                };
                 draw_cell(
                     hdc,
-                    &format_thousands(total_damage),
+                    &format!(
+                        "{} {:.0}%",
+                        format_thousands(total_damage),
+                        damage_share * 100.0
+                    ),
                     x + DAMAGE_X,
                     y + 2,
                     DAMAGE_W,
@@ -626,39 +636,42 @@ unsafe fn paint_last_match(
                     window_height,
                     x + DAMAGE_X,
                     y + DAMAGE_BAR_TOP,
-                    DAMAGE_W,
+                    DAMAGE_BAR_W,
                     DAMAGE_BAR_H,
-                    total_damage,
-                    team_max_damage,
+                    damage_share,
                     [row.damage_physical, row.damage_magic, row.damage_true],
                     [PHYSICAL_COLOR, MAGIC_COLOR, TRUE_COLOR],
                 );
 
+                let taken_share = if team_total_taken > 0.0 {
+                    row.damage_taken / team_total_taken
+                } else {
+                    0.0
+                };
+                draw_cell(
+                    hdc,
+                    &format!(
+                        "{} {:.0}%",
+                        format_thousands(row.damage_taken),
+                        taken_share * 100.0
+                    ),
+                    x + TAKEN_X,
+                    y + 2,
+                    TAKEN_W,
+                    CellAlign::Left,
+                    text_color,
+                    pen,
+                );
                 paint_bar(
                     pixels,
                     window_width,
                     window_height,
                     x + TAKEN_X,
-                    y + (row_height - BAR_H) / 2,
-                    TAKEN_BAR_W,
-                    BAR_H,
-                    row.damage_taken_share,
+                    y + DAMAGE_BAR_TOP,
+                    DAMAGE_BAR_W,
+                    DAMAGE_BAR_H,
+                    taken_share,
                     style.palette.taken_bar,
-                );
-                let taken_text = format!(
-                    "{:.1}k {:.0}%",
-                    row.damage_taken / 1000.0,
-                    row.damage_taken_share * 100.0
-                );
-                draw_cell(
-                    hdc,
-                    &taken_text,
-                    x + TAKEN_X + TAKEN_BAR_W + 6,
-                    y + 2,
-                    ITEMS_X - (TAKEN_X + TAKEN_BAR_W + 6),
-                    CellAlign::Right,
-                    text_color,
-                    pen,
                 );
 
                 let mut icon_x = x + ITEMS_X;
@@ -707,8 +720,7 @@ fn paint_damage_bar(
     y: i32,
     bar_width: i32,
     bar_height: i32,
-    total: f64,
-    team_max: f64,
+    share: f64,
     damage: [f64; 3],
     colors: [[u8; 3]; 3],
 ) {
@@ -722,10 +734,11 @@ fn paint_damage_bar(
         bar_height,
         [45, 45, 45],
     );
-    if total <= 0.0 || team_max <= 0.0 {
+    let total: f64 = damage.iter().sum();
+    if total <= 0.0 {
         return;
     }
-    let overall = (f64::from(bar_width) * (total / team_max).clamp(0.0, 1.0)).round() as i32;
+    let overall = (f64::from(bar_width) * share.clamp(0.0, 1.0)).round() as i32;
     if overall <= 0 {
         return;
     }

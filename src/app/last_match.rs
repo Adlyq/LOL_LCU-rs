@@ -118,22 +118,6 @@ fn build(
         .into_iter()
         .map(|(team_id, mut participants)| {
             participants.sort_by_key(|participant| participant.participant_id);
-            let team_total_physical: f64 = participants
-                .iter()
-                .map(|participant| participant.damage_by_type().0)
-                .sum();
-            let team_total_magic: f64 = participants
-                .iter()
-                .map(|participant| participant.damage_by_type().1)
-                .sum();
-            let team_total_true: f64 = participants
-                .iter()
-                .map(|participant| participant.damage_by_type().2)
-                .sum();
-            let team_total_damage_taken: f64 = participants
-                .iter()
-                .map(|participant| participant.stats.total_damage_taken)
-                .sum();
             let is_my_team = team_id == my_team;
 
             let mut rows: Vec<LastMatchRow> = participants
@@ -158,14 +142,7 @@ fn build(
                         damage_physical: physical,
                         damage_magic: magic,
                         damage_true: true_damage,
-                        damage_physical_share: share(physical, team_total_physical),
-                        damage_magic_share: share(magic, team_total_magic),
-                        damage_true_share: share(true_damage, team_total_true),
                         damage_taken: participant.stats.total_damage_taken,
-                        damage_taken_share: share(
-                            participant.stats.total_damage_taken,
-                            team_total_damage_taken,
-                        ),
                         akari_score,
                         items: participant
                             .item_ids()
@@ -210,13 +187,5 @@ fn display_name(name: String) -> String {
         "-".to_owned()
     } else {
         name
-    }
-}
-
-fn share(value: f64, total: f64) -> f64 {
-    if total <= 0.0 {
-        0.0
-    } else {
-        (value / total).clamp(0.0, 1.0)
     }
 }

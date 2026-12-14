@@ -34,11 +34,7 @@ pub struct LastMatchRow {
     pub damage_physical: f64,
     pub damage_magic: f64,
     pub damage_true: f64,
-    pub damage_physical_share: f64,
-    pub damage_magic_share: f64,
-    pub damage_true_share: f64,
     pub damage_taken: f64,
-    pub damage_taken_share: f64,
     pub akari_score: f64,
     pub items: Vec<GameIcon>,
 }
