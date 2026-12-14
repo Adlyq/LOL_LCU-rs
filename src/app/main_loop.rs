@@ -321,6 +321,9 @@ impl MainLoop {
             LcuNotification::ReadyCheck(ready_check) => {
                 self.handle_ready_check(ready_check).await;
             }
+            LcuNotification::PreEndOfGameSequence(name) => {
+                self.handle_pre_end_of_game_sequence(name);
+            }
         }
     }
 
@@ -812,6 +815,19 @@ impl MainLoop {
             self.tasks.spawn(async move {
                 sleep(Duration::from_secs(2)).await;
                 let _ = honor_api.skip_honor_vote().await;
+            });
+        }
+    }
+
+    /// 结算前序列事件：随自动返回开关完成 `missions-celebration`。
+    fn handle_pre_end_of_game_sequence(&mut self, name: String) {
+        if name != "missions-celebration" || !self.config.lock().auto_play_again {
+            return;
+        }
+        if let Some(api) = &self.api {
+            let api = api.clone();
+            self.tasks.spawn(async move {
+                let _ = api.complete_pre_end_of_game_sequence(&name).await;
             });
         }
     }

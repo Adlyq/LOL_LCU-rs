@@ -12,6 +12,8 @@ pub enum LcuNotification {
     ChampSelect(ChampSelectSession),
     /// 就绪检查状态。
     ReadyCheck(ReadyCheckState),
+    /// 结算前序列事件名，如 `missions-celebration`。
+    PreEndOfGameSequence(String),
 }
 
 impl LcuNotification {
@@ -27,6 +29,10 @@ impl LcuNotification {
             "/lol-matchmaking/v1/ready-check" => {
                 serde_json::from_value(payload).ok().map(Self::ReadyCheck)
             }
+            "/lol-pre-end-of-game/v1/currentSequenceEvent" => payload
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(|name| Self::PreEndOfGameSequence(name.to_owned())),
             _ => None,
         }
     }
@@ -188,6 +194,20 @@ mod tests {
             LcuNotification::parse("/lol-summoner/v1/current-summoner", json!({})).is_none(),
             "不关心的 URI 应返回 None"
         );
+    }
+
+    #[test]
+    fn parses_pre_end_of_game_sequence() {
+        let notification = LcuNotification::parse(
+            "/lol-pre-end-of-game/v1/currentSequenceEvent",
+            json!({ "name": "missions-celebration" }),
+        )
+        .expect("结算前序列事件应能解析");
+
+        assert!(matches!(
+            notification,
+            LcuNotification::PreEndOfGameSequence(name) if name == "missions-celebration"
+        ));
     }
 
     #[test]

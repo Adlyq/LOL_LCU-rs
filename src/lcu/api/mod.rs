@@ -24,6 +24,7 @@ pub mod honor;
 pub mod lobby;
 pub mod loot;
 pub mod match_history;
+pub mod pre_end_of_game;
 pub mod summoner;
 
 /// LCU API 调用失败时的错误类型。
