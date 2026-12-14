@@ -28,7 +28,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 ## 运行环境事实
 
 - 凭据来自扫描 `LeagueClient*.exe` 进程命令行里的 `--app-port` 与 `--remoting-auth-token`；认证头固定 `Basic base64("riot:<token>")`；所有请求走 `https://127.0.0.1:<port>` 并忽略自签名证书（`native-tls`）。不要收紧 TLS 校验或换 TLS 后端——会直接连不上。
-- 配置在 `%APPDATA%\lol-lcu\config.json`，`AppConfig` 带 `#[serde(default)]` 与 `version` 迁移标记，`load` 会归一化范围并回写旧配置。`auto_accept_delay_secs` 已接入自动接受倒计时（默认 5 秒，上限 15 秒）。
+- 配置在 `%APPDATA%\lol-lcu\config.toml`（旧 `config.json` 自动迁移），`AppConfig` 带 `#[serde(default)]` 与 `version` 迁移标记，`load` 会归一化范围并回写旧配置。`auto_accept_delay_secs` 已接入自动接受倒计时（默认 5 秒，上限 15 秒）。
 - 单实例靠 `Global\LOL_LCU_SingleInstance` mutex：已有实例在跑时新进程退出（release 弹 MessageBox，debug 打印一行），排查“双击没反应”先看这个。
 - release 构建是 `windows_subsystem = "windows"`，没有自己的控制台，只能通过 `AttachConsole` 继承启动它的终端；要看日志就跑 debug 构建。
 - 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。
@@ -39,7 +39,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 
 - HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
 - HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F2 切换海克斯面板。
-- HUD 字体大小与配色通过托盘右键菜单修改，写入 `%APPDATA%\lol-lcu\config.json` 的 `hud_style`；UI 线程在 `ViewModel.hud_style` 变化时重建字体并重绘。
+- HUD 字体大小与配色通过托盘右键菜单修改，写入 `%APPDATA%\lol-lcu\config.toml` 的 `hud_style`；UI 线程在 `ViewModel.hud_style` 变化时重建字体并重绘。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。
 

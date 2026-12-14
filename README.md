@@ -14,7 +14,7 @@
 - **Akari 评分**：按 Akari 公式（KDA、胜率、伤害/承伤/治疗理应贡献比、补刀、经济、参团率、视野）计算总分（满分 17），并附伤转率与分级称号。
 - **英雄胜率/梯度**：按当前模式拉取 QQ101（国服）或 OP.GG（外服）的英雄数据，叠加到 HUD 评分行与板凳席；海克斯强化由 F2 面板展示。
 - **托盘菜单**：找回遗忘战利品（扫描 `REWARD_*` / `CHEST_*`，弹窗确认后一键领取）、退出结算页面、热重载客户端、修复窗口比例、各功能开关、退出程序。
-- **HUD 可配置**：右键菜单可调整标题/评分/行高/板凳字号与配色（经典/高对比/柔和），以及各功能开关；设置写入 `%APPDATA%\lol-lcu\config.json`。
+- **HUD 可配置**：右键菜单可调整标题/评分/行高/板凳字号与配色（经典/高对比/柔和），以及各功能开关；设置写入 `%APPDATA%\lol-lcu\config.toml`。
 - **后台维护**：每 1.5 秒校正 LCU 窗口缩放；每 5 分钟检查 `LeagueClientUx` 内存，超阈值且处于安全阶段时热重载（30 分钟冷却）。
 - **启动即同步**：启动后主动拉取当前游戏阶段，无需等待状态变化。
 
@@ -34,7 +34,30 @@ cargo check --target x86_64-pc-windows-gnu
 
 - release 构建是 GUI 子系统，没有自己的控制台；从终端启动或使用 debug 构建查看日志。
 - 程序单实例运行：已有实例时新进程退出——release 弹提示框，debug 只打印一行。
-- 用户配置：`%APPDATA%\lol-lcu\config.json`（缺失字段取默认值）。
+- 用户配置：`%APPDATA%\lol-lcu\config.toml`（缺失字段取默认值；旧 `config.json` 自动迁移）。
+
+常用配置示例：
+
+```toml
+auto_accept_delay_secs = 5
+premade_threshold = 5
+champion_data_mode = "aram_mayhem"
+
+[hud_style]
+title_font_size = 22
+score_font_size = 20
+line_height = 24
+bench_font_size = 14
+
+[hud_style.palette]
+title = [0, 255, 0]
+my_team = [100, 149, 237]
+enemy_team = [255, 69, 0]
+text = [200, 200, 200]
+accent = [255, 215, 0]
+bench_label = [200, 220, 255]
+outline = [10, 10, 10]
+```
 - 发布：推送 `v*` tag 后由 GitHub Actions 在 windows-latest 上构建并上传 exe。
 
 开发检查（与 CI 一致）：

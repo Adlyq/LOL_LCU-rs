@@ -1,7 +1,7 @@
 //! 用户可配置的运行时选项。
 //!
 //! 通过信息面板 UI 修改，各 handler 按需读取。
-//! 配置文件存储在 %APPDATA%\lol-lcu\config.json。
+//! 配置文件存储在 %APPDATA%\lol-lcu\config.toml；旧 `config.json` 会自动迁移。
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -87,34 +87,63 @@ impl Default for AppConfig {
 impl AppConfig {
     fn config_path() -> PathBuf {
         let app_data = env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(app_data).join("lol-lcu").join("config.toml")
+    }
+
+    fn legacy_config_path() -> PathBuf {
+        let app_data = env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
         PathBuf::from(app_data).join("lol-lcu").join("config.json")
     }
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        let mut config: AppConfig = match fs::read_to_string(&path) {
-            Ok(data) => {
-                info!("已加载配置: {}", path.display());
-                serde_json::from_str(&data).unwrap_or_else(|error| {
+        let mut migrated_from_json = false;
+        let mut config = match fs::read_to_string(&path) {
+            Ok(data) => match toml::from_str(&data) {
+                Ok(config) => {
+                    info!("已加载配置: {}", path.display());
+                    config
+                }
+                Err(error) => {
                     warn!("配置解析失败，使用默认值: {error}");
                     AppConfig::default()
-                })
-            }
-            Err(error) => {
-                if error.kind() != ErrorKind::NotFound {
-                    warn!("读取配置失败，使用默认值: {error}");
                 }
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => match Self::load_legacy_json() {
+                Some(config) => {
+                    migrated_from_json = true;
+                    config
+                }
+                None => AppConfig::default(),
+            },
+            Err(error) => {
+                warn!("读取配置失败，使用默认值: {error}");
                 AppConfig::default()
             }
         };
 
         let needs_migration = config.version < CONFIG_VERSION;
         config.normalize();
-        if needs_migration {
+        if needs_migration || migrated_from_json {
             config.version = CONFIG_VERSION;
             config.save();
         }
         config
+    }
+
+    fn load_legacy_json() -> Option<AppConfig> {
+        let path = Self::legacy_config_path();
+        let data = fs::read_to_string(&path).ok()?;
+        match serde_json::from_str::<AppConfig>(&data) {
+            Ok(config) => {
+                info!("已从旧 JSON 配置迁移: {}", path.display());
+                Some(config)
+            }
+            Err(error) => {
+                warn!("旧 JSON 配置解析失败: {error}");
+                None
+            }
+        }
     }
 
     pub fn save(&self) {
@@ -125,7 +154,7 @@ impl AppConfig {
                 return;
             }
         }
-        match serde_json::to_string_pretty(self) {
+        match toml::to_string_pretty(self) {
             Ok(data) => {
                 if let Err(error) = fs::write(&path, data) {
                     warn!("写入配置失败: {error}");
@@ -174,13 +203,23 @@ mod tests {
 
     #[test]
     fn missing_version_is_treated_as_legacy() {
-        let config: AppConfig = serde_json::from_str("{}").expect("空对象应能反序列化为配置");
+        let config: AppConfig = toml::from_str("").expect("空 TOML 应能反序列化为配置");
         assert_eq!(config.version, 0, "缺少 version 的旧配置应按 0 处理");
         assert_eq!(
             config.hud_style,
             super::AppConfig::default().hud_style,
             "缺少 hud_style 时应使用默认样式"
         );
+    }
+
+    #[test]
+    fn toml_round_trip_preserves_style_and_enums() {
+        let config = AppConfig::default();
+        let text = toml::to_string_pretty(&config).expect("默认配置应能序列化为 TOML");
+        assert!(text.contains("champion_data_mode = \"auto\""));
+        let parsed: AppConfig = toml::from_str(&text).expect("默认配置应能解析回来");
+        assert_eq!(parsed.hud_style, config.hud_style);
+        assert_eq!(parsed.champion_data_mode, config.champion_data_mode);
     }
 
     #[test]

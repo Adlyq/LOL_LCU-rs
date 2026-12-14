@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// 配置中的英雄数据模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum ChampionDataMode {
     /// 按当前对局模式自动选择。
     #[default]
@@ -15,9 +15,37 @@ pub enum ChampionDataMode {
     Off,
 }
 
+impl From<ChampionDataMode> for String {
+    fn from(value: ChampionDataMode) -> Self {
+        match value {
+            ChampionDataMode::Auto => "auto",
+            ChampionDataMode::Ranked => "ranked",
+            ChampionDataMode::Aram => "aram",
+            ChampionDataMode::AramMayhem => "aram_mayhem",
+            ChampionDataMode::Off => "off",
+        }
+        .to_owned()
+    }
+}
+
+impl TryFrom<String> for ChampionDataMode {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "auto" => Ok(Self::Auto),
+            "ranked" => Ok(Self::Ranked),
+            "aram" => Ok(Self::Aram),
+            "aram_mayhem" => Ok(Self::AramMayhem),
+            "off" => Ok(Self::Off),
+            other => Err(format!("未知英雄数据模式: {other}")),
+        }
+    }
+}
+
 /// 配置中的英雄数据源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum ChampionDataSource {
     /// 国服走 QQ101，外服走 OP.GG。
     #[default]
@@ -25,6 +53,32 @@ pub enum ChampionDataSource {
     Qq101,
     Opgg,
     Off,
+}
+
+impl From<ChampionDataSource> for String {
+    fn from(value: ChampionDataSource) -> Self {
+        match value {
+            ChampionDataSource::Auto => "auto",
+            ChampionDataSource::Qq101 => "qq101",
+            ChampionDataSource::Opgg => "opgg",
+            ChampionDataSource::Off => "off",
+        }
+        .to_owned()
+    }
+}
+
+impl TryFrom<String> for ChampionDataSource {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "auto" => Ok(Self::Auto),
+            "qq101" => Ok(Self::Qq101),
+            "opgg" => Ok(Self::Opgg),
+            "off" => Ok(Self::Off),
+            other => Err(format!("未知英雄数据源: {other}")),
+        }
+    }
 }
 
 /// 解析后的对局模式。
