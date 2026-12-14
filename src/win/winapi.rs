@@ -9,10 +9,8 @@
     reason = "Win32 工具集包含当前未被调用的辅助函数，保留给后续功能使用"
 )]
 
-use std::env;
 use std::ffi::OsStr;
-use std::iter::once;
-use std::os::windows::ffi::OsStrExt;
+use std::{env, iter};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, RECT, WPARAM};
@@ -33,7 +31,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // ── 工具函数 ──────────────────────────────────────────────────────
 
 pub(crate) fn to_wide(text: &str) -> Vec<u16> {
-    OsStr::new(text).encode_wide().chain(once(0)).collect()
+    use std::os::windows::ffi::OsStrExt;
+
+    OsStr::new(text)
+        .encode_wide()
+        .chain(iter::once(0))
+        .collect()
 }
 
 /// 获取窗口标题（UTF-16 → String）。

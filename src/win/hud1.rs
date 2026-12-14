@@ -19,9 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowRect, UpdateLayeredWindow, HTTRANSPARENT, ULW_ALPHA, WM_NCHITTEST,
 };
 
-use crate::win::base::rgb;
 use crate::win::overlay::WindowState;
-use crate::win::winapi::to_wide;
+use crate::win::{base, winapi};
 
 pub unsafe extern "system" fn hud_wnd_proc(
     hwnd: HWND,
@@ -78,7 +77,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         let old_bitmap = SelectObject(memory_dc, bitmap);
         ptr::write_bytes(bits, 0, (window_width * window_height * 4) as usize);
 
-        let face_name = to_wide("Microsoft YaHei");
+        let face_name = winapi::to_wide("Microsoft YaHei");
         let font = CreateFontW(
             22,
             0,
@@ -120,7 +119,13 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         // 渲染标题
         if !state.vm.hud1_title.is_empty() {
             let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(memory_dc, &state.vm.hud1_title, x, y, rgb(0, 255, 0));
+            draw_optimized_stroked_text(
+                memory_dc,
+                &state.vm.hud1_title,
+                x,
+                y,
+                base::rgb(0, 255, 0),
+            );
             SelectObject(memory_dc, old_font);
             y += 32;
         }
@@ -128,23 +133,23 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         // 渲染列表内容
         for line in &state.vm.hud1_lines {
             let color = if line.contains("通天代") {
-                rgb(255, 215, 0)
+                base::rgb(255, 215, 0)
             } else if line.contains("小代") {
-                rgb(255, 100, 255)
+                base::rgb(255, 100, 255)
             } else if line.contains("上等马") {
-                rgb(255, 80, 80)
+                base::rgb(255, 80, 80)
             } else if line.contains("中等马") {
-                rgb(100, 255, 100)
+                base::rgb(100, 255, 100)
             } else if line.contains("获取失败") || line.contains("加载中") {
-                rgb(120, 120, 120)
+                base::rgb(120, 120, 120)
             } else if line.contains("[蓝方]") || line.contains("[我方评分]") {
-                rgb(100, 149, 237)
+                base::rgb(100, 149, 237)
             } else if line.contains("[红方]") || line.contains("[敌方评分]") {
-                rgb(255, 69, 0)
+                base::rgb(255, 69, 0)
             } else if line.starts_with('[') {
-                rgb(0, 255, 255)
+                base::rgb(0, 255, 255)
             } else {
-                rgb(200, 200, 200)
+                base::rgb(200, 200, 200)
             };
 
             let font = if line.contains("评分:") {
@@ -205,11 +210,11 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
 unsafe fn draw_optimized_stroked_text(hdc: HDC, text: &str, x: i32, y: i32, color: COLORREF) {
     // SAFETY: hdc 是调用方创建并保持有效的设备上下文，GDI 对象在函数返回前释放。
     unsafe {
-        let wide_text = to_wide(text);
+        let wide_text = winapi::to_wide(text);
         let text_slice = &wide_text[..wide_text.len() - 1];
 
         // 1. 绘制描边
-        let pen = CreatePen(PS_SOLID, 3, rgb(10, 10, 10)); // 3像素宽的黑色描边
+        let pen = CreatePen(PS_SOLID, 3, base::rgb(10, 10, 10)); // 3像素宽的黑色描边
         let old_pen = SelectObject(hdc, pen);
 
         let _ = BeginPath(hdc);

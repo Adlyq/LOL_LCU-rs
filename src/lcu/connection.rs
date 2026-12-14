@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine;
 use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, ClientBuilder};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -33,6 +32,8 @@ impl LcuCredentials {
     ///
     /// 参数格式：`--app-port=12345` `--remoting-auth-token=abcdef`
     fn from_cmdline(args: &[impl AsRef<str>]) -> Option<Self> {
+        use base64::Engine;
+
         let mut port: Option<u16> = None;
         let mut auth_token: Option<String> = None;
 

@@ -12,12 +12,11 @@ use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::{AppEvent, ScoutTarget, TrayAction};
-use crate::app::premade::{extract_teams_from_gameflow_session, extract_teams_from_session};
 use crate::app::scout::ScoutService;
 use crate::app::sniper::SniperService;
 use crate::app::state::RuntimeState;
 use crate::app::viewmodel::ViewModel;
-use crate::app::{handlers, tasks};
+use crate::app::{handlers, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::websocket::LcuEvent;
 use crate::win::overlay::OverlaySender;
@@ -452,7 +451,7 @@ impl MainLoop {
                         .to_owned();
                     let id_name = api_c.get_champion_id_name_map().await.unwrap_or_default();
                     let snapshot =
-                        extract_teams_from_gameflow_session(&session, &my_puuid, &id_name);
+                        premade::extract_teams_from_gameflow_session(&session, &my_puuid, &id_name);
 
                     if !snapshot.my_team.is_empty() {
                         let scout = ScoutService::new(api_c, event_tx_c);
@@ -474,7 +473,7 @@ impl MainLoop {
             let api_c = api.clone();
             let event_tx_c = self.event_tx.clone();
             tokio::spawn(async move {
-                let mut snapshot = extract_teams_from_session(&session);
+                let mut snapshot = premade::extract_teams_from_session(&session);
                 // 选人阶段的敌方数据不在本地客户端，只分析我方。
                 snapshot.their_team.clear();
 

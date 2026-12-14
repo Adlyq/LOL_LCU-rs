@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::app::event::{AppEvent, ScoutTarget};
-use crate::app::premade::{analyze_premade, format_premade_message, PlayerInfo, TeamSnapshot};
+use crate::app::premade::{self, PlayerInfo, TeamSnapshot};
 use crate::app::prophet;
 use crate::lcu::api::LcuClient;
 
@@ -47,8 +47,9 @@ impl ScoutService {
             }
 
             let (my_res, their_res) =
-                analyze_premade(&api, my_team.clone(), their_team.clone(), 2, 20).await;
-            let premade_message = format_premade_message(&my_res, &their_res, my_side, their_side);
+                premade::analyze_premade(&api, my_team.clone(), their_team.clone(), 2, 20).await;
+            let premade_message =
+                premade::format_premade_message(&my_res, &their_res, my_side, their_side);
 
             if token.is_cancelled() {
                 return;

@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::event::{AppEvent, TrayAction};
 use crate::win::overlay::WindowState;
-use crate::win::winapi::to_wide;
+use crate::win::winapi;
 
 pub const WM_TRAY_ICON: u32 = WM_USER + 100;
 pub const TRAY_UID: u32 = 1;
@@ -69,25 +69,25 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
             menu,
             MF_STRING,
             ID_FIX_WINDOW,
-            PCWSTR(to_wide("修复客户端窗口比例").as_ptr()),
+            PCWSTR(winapi::to_wide("修复客户端窗口比例").as_ptr()),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             ID_FIND_LOOT,
-            PCWSTR(to_wide("找回一些遗忘的东西").as_ptr()),
+            PCWSTR(winapi::to_wide("找回一些遗忘的东西").as_ptr()),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             ID_PLAY_AGAIN,
-            PCWSTR(to_wide("退出结算页面").as_ptr()),
+            PCWSTR(winapi::to_wide("退出结算页面").as_ptr()),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             ID_RELOAD_UX,
-            PCWSTR(to_wide("热重载客户端").as_ptr()),
+            PCWSTR(winapi::to_wide("热重载客户端").as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -98,7 +98,7 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
                 if checked {
                     flags |= MF_CHECKED;
                 }
-                let title = to_wide(text);
+                let title = winapi::to_wide(text);
                 let _ = AppendMenuW(menu, flags, id, PCWSTR(title.as_ptr()));
             };
             add_check_item(ID_AUTO_ACCEPT, "自动接受对局", config.auto_accept_enabled);
@@ -112,7 +112,7 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let quit_title = to_wide("退出程序");
+        let quit_title = winapi::to_wide("退出程序");
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(quit_title.as_ptr()));
 
         let mut cursor_position = POINT::default();
@@ -219,7 +219,7 @@ pub unsafe fn add_tray_icon(hwnd: HWND) {
             ..Default::default()
         };
 
-        let tip = to_wide("LOL_LCU 助手");
+        let tip = winapi::to_wide("LOL_LCU 助手");
         let tip_length = tip.len().min(notify_icon_data.szTip.len() - 1);
         notify_icon_data.szTip[..tip_length].copy_from_slice(&tip[..tip_length]);
 

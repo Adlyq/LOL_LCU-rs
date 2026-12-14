@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::event::AppEvent;
-use crate::win::base::rgb;
+use crate::win::base;
 use crate::win::overlay::WindowState;
 
 // 布局常量 (1920x1080 模板)
@@ -259,7 +259,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
                 },
             );
 
-            let gray_pen = CreatePen(PS_SOLID, 1, rgb(128, 128, 128));
+            let gray_pen = CreatePen(PS_SOLID, 1, base::rgb(128, 128, 128));
             let old_pen = SelectObject(memory_dc, gray_pen);
             let old_brush = SelectObject(memory_dc, GetStockObject(NULL_BRUSH));
             let _ = RoundRect(
@@ -272,7 +272,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
                 (10.0 * scale_y) as i32,
             );
 
-            let slot_pen = CreatePen(PS_SOLID, 1, rgb(160, 160, 160));
+            let slot_pen = CreatePen(PS_SOLID, 1, base::rgb(160, 160, 160));
             SelectObject(memory_dc, slot_pen);
             for index in 0..BENCH_SLOT_COUNT {
                 // 获取相对于 LCU 整体的槽位矩形，然后转换到局部坐标

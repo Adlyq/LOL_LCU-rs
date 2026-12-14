@@ -27,10 +27,7 @@ use crate::app::config::SharedConfig;
 use crate::app::event::AppEvent;
 use crate::app::viewmodel::ViewModel;
 use crate::win::base::SendHwnd;
-use crate::win::hud1::{hud_wnd_proc, paint_hud};
-use crate::win::hud2::{bench_wnd_proc, get_bench_container_rect, paint_bench};
-use crate::win::tray::{add_tray_icon, tray_wnd_proc};
-use crate::win::winapi::to_wide;
+use crate::win::{hud1, hud2, tray, winapi};
 
 pub const WM_VM_UPDATED: u32 = WM_USER + 101;
 
@@ -95,9 +92,9 @@ fn overlay_message_loop(
     // 注册所有窗口类
     // SAFETY: 窗口类名与过程指针在消息泵生命周期内保持有效，且只在本线程注册。
     unsafe {
-        let hud_class = to_wide("LOL_HUD_CLASS");
+        let hud_class = winapi::to_wide("LOL_HUD_CLASS");
         let mut window_class = WNDCLASSW {
-            lpfnWndProc: Some(hud_wnd_proc),
+            lpfnWndProc: Some(hud1::hud_wnd_proc),
             hInstance: hinstance,
             lpszClassName: PCWSTR(hud_class.as_ptr()),
             hCursor: LoadCursorW(None, IDC_ARROW).expect("加载默认光标失败"),
@@ -105,13 +102,13 @@ fn overlay_message_loop(
         };
         RegisterClassW(&window_class);
 
-        let bench_class = to_wide("LOL_BENCH_CLASS");
-        window_class.lpfnWndProc = Some(bench_wnd_proc);
+        let bench_class = winapi::to_wide("LOL_BENCH_CLASS");
+        window_class.lpfnWndProc = Some(hud2::bench_wnd_proc);
         window_class.lpszClassName = PCWSTR(bench_class.as_ptr());
         RegisterClassW(&window_class);
 
-        let tray_class = to_wide("LOL_TRAY_CLASS");
-        window_class.lpfnWndProc = Some(tray_wnd_proc);
+        let tray_class = winapi::to_wide("LOL_TRAY_CLASS");
+        window_class.lpfnWndProc = Some(tray::tray_wnd_proc);
         window_class.lpszClassName = PCWSTR(tray_class.as_ptr());
         RegisterClassW(&window_class);
     }
@@ -121,8 +118,8 @@ fn overlay_message_loop(
     let hud_hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            PCWSTR(to_wide("LOL_HUD_CLASS").as_ptr()),
-            PCWSTR(to_wide("LOL_HUD").as_ptr()),
+            PCWSTR(winapi::to_wide("LOL_HUD_CLASS").as_ptr()),
+            PCWSTR(winapi::to_wide("LOL_HUD").as_ptr()),
             WS_POPUP,
             0,
             0,
@@ -140,8 +137,8 @@ fn overlay_message_loop(
     let bench_hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            PCWSTR(to_wide("LOL_BENCH_CLASS").as_ptr()),
-            PCWSTR(to_wide("LOL_BENCH").as_ptr()),
+            PCWSTR(winapi::to_wide("LOL_BENCH_CLASS").as_ptr()),
+            PCWSTR(winapi::to_wide("LOL_BENCH").as_ptr()),
             WS_POPUP,
             0,
             0,
@@ -159,8 +156,8 @@ fn overlay_message_loop(
     let tray_hwnd = unsafe {
         CreateWindowExW(
             WS_EX_NOACTIVATE,
-            PCWSTR(to_wide("LOL_TRAY_CLASS").as_ptr()),
-            PCWSTR(to_wide("LOL_TRAY").as_ptr()),
+            PCWSTR(winapi::to_wide("LOL_TRAY_CLASS").as_ptr()),
+            PCWSTR(winapi::to_wide("LOL_TRAY").as_ptr()),
             WS_POPUP,
             0,
             0,
@@ -188,7 +185,7 @@ fn overlay_message_loop(
         SetWindowLongPtrW(bench_hwnd, GWLP_USERDATA, state as isize);
         SetWindowLongPtrW(tray_hwnd, GWLP_USERDATA, state as isize);
 
-        add_tray_icon(tray_hwnd);
+        tray::add_tray_icon(tray_hwnd);
         UI_HWND.store(hud_hwnd.0 as isize, Ordering::SeqCst);
 
         let event_tx_hook = event_tx.clone();
@@ -294,7 +291,7 @@ fn overlay_message_loop(
                         bottom: state.vm.lcu_rect.y + height,
                     };
                     if state.vm.hud2_visible {
-                        let bench_rect = get_bench_container_rect(width, height);
+                        let bench_rect = hud2::get_bench_container_rect(width, height);
                         let bench_x = lcu_rect.left + bench_rect.x.round() as i32;
                         let bench_y = lcu_rect.top + bench_rect.y.round() as i32;
                         let bench_width = bench_rect.width.round() as i32;
@@ -322,7 +319,7 @@ fn overlay_message_loop(
         if needs_paint_hud && unsafe { (*state).vm.hud1_visible } {
             // SAFETY: hud_hwnd 有效，state 由本线程独占。
             unsafe {
-                paint_hud(hud_hwnd, &*state);
+                hud1::paint_hud(hud_hwnd, &*state);
             }
             needs_paint_hud = false;
         }
@@ -333,7 +330,7 @@ fn overlay_message_loop(
 
             // SAFETY: bench_hwnd 有效，state 由本线程独占。
             unsafe {
-                paint_bench(bench_hwnd, &*state);
+                hud2::paint_bench(bench_hwnd, &*state);
             }
             needs_paint_bench = false;
 

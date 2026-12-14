@@ -4,14 +4,15 @@
 
 use std::path::PathBuf;
 
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};
 
 /// 初始化 tracing 日志。
 ///
 /// - 仅控制台输出：根据 `RUST_LOG` 环境变量（默认 `info`）
 pub fn init_logging(_log_dir: Option<PathBuf>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     let console_layer = fmt::layer()

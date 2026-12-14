@@ -4,8 +4,6 @@
 //! - `WsLoop` 持有一个 `tokio::sync::broadcast` channel。
 //! - `spawn_ws_loop()` 在后台任务中读取 WebSocket 消息，过滤后广播 `LcuEvent`。
 
-use futures_util::sink::SinkExt;
-use futures_util::stream::StreamExt;
 use native_tls::TlsConnector;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -41,6 +39,9 @@ impl WsHandle {
 }
 
 pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
+    use futures_util::sink::SinkExt;
+    use futures_util::stream::StreamExt;
+
     let (tx, _) = broadcast::channel(1024);
     let tx_c = tx.clone();
     let url = format!("wss://127.0.0.1:{}", creds.port);
