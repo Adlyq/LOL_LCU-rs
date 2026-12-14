@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use futures_util::future::join_all;
 
+use crate::analysis::player as player_analysis;
 use crate::app::icons::IconService;
 use crate::app::matches::MatchRepository;
 use crate::app::viewmodel::{GameIcon, LastMatchPanel, LastMatchRow, LastMatchTeam};
@@ -47,7 +48,28 @@ pub async fn load(
         }
     }
 
-    Some(build(&game, &puuid, &data, &icon_map))
+    let mut champion_ids: Vec<i64> = game
+        .participants
+        .iter()
+        .filter_map(|participant| participant.champion_id)
+        .collect();
+    champion_ids.sort_unstable();
+    champion_ids.dedup();
+
+    let mut champion_icons: HashMap<i64, Arc<GameIcon>> = HashMap::new();
+    let champion_requests = champion_ids.into_iter().map(|champion_id| async move {
+        (
+            champion_id,
+            icons.champion(api, static_data, champion_id).await,
+        )
+    });
+    for (champion_id, icon) in join_all(champion_requests).await {
+        if let Some(icon) = icon {
+            champion_icons.insert(champion_id, icon);
+        }
+    }
+
+    Some(build(&game, &puuid, &data, &icon_map, &champion_icons))
 }
 
 async fn hydrate(
@@ -70,6 +92,7 @@ fn build(
     puuid: &str,
     data: &StaticData,
     icons: &HashMap<i64, Arc<GameIcon>>,
+    champion_icons: &HashMap<i64, Arc<GameIcon>>,
 ) -> LastMatchPanel {
     let me = game.participant_for(puuid);
     let my_team = me.and_then(|participant| participant.team_id);
@@ -95,9 +118,17 @@ fn build(
         .into_iter()
         .map(|(team_id, mut participants)| {
             participants.sort_by_key(|participant| participant.participant_id);
-            let team_total_damage: f64 = participants
+            let team_total_physical: f64 = participants
                 .iter()
-                .map(|participant| participant.stats.total_damage_dealt_to_champions)
+                .map(|participant| participant.damage_by_type().0)
+                .sum();
+            let team_total_magic: f64 = participants
+                .iter()
+                .map(|participant| participant.damage_by_type().1)
+                .sum();
+            let team_total_true: f64 = participants
+                .iter()
+                .map(|participant| participant.damage_by_type().2)
                 .sum();
             let team_total_damage_taken: f64 = participants
                 .iter()
@@ -105,32 +136,47 @@ fn build(
                 .sum();
             let is_my_team = team_id == my_team;
 
-            let rows = participants
+            let mut rows: Vec<LastMatchRow> = participants
                 .iter()
-                .map(|participant| LastMatchRow {
-                    champion: champion_name(data, participant.champion_id.unwrap_or(0)),
-                    player: display_name(game.identity_name(participant.participant_id)),
-                    kills: participant.stats.kills,
-                    deaths: participant.stats.deaths,
-                    assists: participant.stats.assists,
-                    damage: participant.stats.total_damage_dealt_to_champions,
-                    damage_taken: participant.stats.total_damage_taken,
-                    damage_share: share(
-                        participant.stats.total_damage_dealt_to_champions,
-                        team_total_damage,
-                    ),
-                    damage_taken_share: share(
-                        participant.stats.total_damage_taken,
-                        team_total_damage_taken,
-                    ),
-                    items: participant
-                        .item_ids()
-                        .iter()
-                        .take(6)
-                        .filter_map(|item_id| icons.get(item_id).map(|icon| (**icon).clone()))
-                        .collect(),
+                .map(|participant| {
+                    let (physical, magic, true_damage) = participant.damage_by_type();
+                    let akari_score = game
+                        .participant_puuid(participant.participant_id)
+                        .and_then(|puuid| player_analysis::single_summary(puuid, game))
+                        .map(|summary| player_analysis::single_akari(&summary).total)
+                        .unwrap_or(0.0);
+                    LastMatchRow {
+                        champion: champion_name(data, participant.champion_id.unwrap_or(0)),
+                        champion_icon: participant
+                            .champion_id
+                            .and_then(|champion_id| champion_icons.get(&champion_id))
+                            .map(|icon| (**icon).clone()),
+                        player: display_name(game.identity_name(participant.participant_id)),
+                        kills: participant.stats.kills,
+                        deaths: participant.stats.deaths,
+                        assists: participant.stats.assists,
+                        damage_physical: physical,
+                        damage_magic: magic,
+                        damage_true: true_damage,
+                        damage_physical_share: share(physical, team_total_physical),
+                        damage_magic_share: share(magic, team_total_magic),
+                        damage_true_share: share(true_damage, team_total_true),
+                        damage_taken: participant.stats.total_damage_taken,
+                        damage_taken_share: share(
+                            participant.stats.total_damage_taken,
+                            team_total_damage_taken,
+                        ),
+                        akari_score,
+                        items: participant
+                            .item_ids()
+                            .iter()
+                            .take(6)
+                            .filter_map(|item_id| icons.get(item_id).map(|icon| (**icon).clone()))
+                            .collect(),
+                    }
                 })
                 .collect();
+            rows.sort_by(|left, right| right.akari_score.total_cmp(&left.akari_score));
 
             LastMatchTeam {
                 name: if my_team.is_none() {

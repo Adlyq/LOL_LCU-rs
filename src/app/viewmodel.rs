@@ -26,14 +26,20 @@ impl PartialEq for GameIcon {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LastMatchRow {
     pub champion: String,
+    pub champion_icon: Option<GameIcon>,
     pub player: String,
     pub kills: f64,
     pub deaths: f64,
     pub assists: f64,
-    pub damage: f64,
+    pub damage_physical: f64,
+    pub damage_magic: f64,
+    pub damage_true: f64,
+    pub damage_physical_share: f64,
+    pub damage_magic_share: f64,
+    pub damage_true_share: f64,
     pub damage_taken: f64,
-    pub damage_share: f64,
     pub damage_taken_share: f64,
+    pub akari_score: f64,
     pub items: Vec<GameIcon>,
 }
 
@@ -269,6 +275,7 @@ pub enum HudRowKind {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ScoreRow {
     pub name: String,
+    pub count: usize,
     pub score: f64,
     pub kda: f64,
     pub win_rate: f64,

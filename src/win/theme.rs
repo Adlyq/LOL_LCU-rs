@@ -6,7 +6,7 @@ use lol_lcu_core::app::viewmodel::{HudRowKind, HudStyle};
 
 use crate::win::base;
 
-fn color(rgb: [u8; 3]) -> COLORREF {
+pub fn color(rgb: [u8; 3]) -> COLORREF {
     base::rgb(rgb[0], rgb[1], rgb[2])
 }
 

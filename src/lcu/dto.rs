@@ -259,6 +259,23 @@ pub struct MatchData {
 }
 
 impl MatchData {
+    /// 按 `participantId` 返回 PUUID（身份表优先，其次参与者自带字段）。
+    pub fn participant_puuid(&self, participant_id: i64) -> Option<&str> {
+        if let Some(identities) = self.participant_identities.as_ref() {
+            if let Some(puuid) = identities
+                .iter()
+                .find(|identity| identity.participant_id == participant_id)
+                .and_then(|identity| identity.player.puuid.as_deref())
+            {
+                return Some(puuid);
+            }
+        }
+        self.participants
+            .iter()
+            .find(|participant| participant.participant_id == participant_id)
+            .and_then(|participant| participant.puuid.as_deref())
+    }
+
     /// 按 `participantId` 返回玩家展示名（`gameName#tagLine` 优先）。
     pub fn identity_name(&self, participant_id: i64) -> String {
         let Some(identities) = self.participant_identities.as_ref() else {
@@ -339,6 +356,9 @@ pub struct MatchParticipant {
     pub team_id: Option<i64>,
     pub puuid: Option<String>,
     pub champion_id: Option<i64>,
+    pub physical_damage_dealt_to_champions: Option<f64>,
+    pub magic_damage_dealt_to_champions: Option<f64>,
+    pub true_damage_dealt_to_champions: Option<f64>,
     pub item0: Option<i64>,
     pub item1: Option<i64>,
     pub item2: Option<i64>,
@@ -350,6 +370,26 @@ pub struct MatchParticipant {
 }
 
 impl MatchParticipant {
+    /// 对英雄的物理/法术/真实伤害；优先读取参与者顶层（SGP），否则用 `stats`（LCU）。
+    pub fn damage_by_type(&self) -> (f64, f64, f64) {
+        let pick =
+            |top: Option<f64>, fallback: f64| top.filter(|value| *value > 0.0).unwrap_or(fallback);
+        (
+            pick(
+                self.physical_damage_dealt_to_champions,
+                self.stats.physical_damage_dealt_to_champions,
+            ),
+            pick(
+                self.magic_damage_dealt_to_champions,
+                self.stats.magic_damage_dealt_to_champions,
+            ),
+            pick(
+                self.true_damage_dealt_to_champions,
+                self.stats.true_damage_dealt_to_champions,
+            ),
+        )
+    }
+
     /// 出装 ID；优先读取参与者顶层（SGP），否则回退到 `stats`（LCU）。
     pub fn item_ids(&self) -> Vec<i64> {
         let direct = [
@@ -394,6 +434,9 @@ pub struct ParticipantStats {
     pub assists: f64,
     pub win: bool,
     pub total_damage_dealt_to_champions: f64,
+    pub physical_damage_dealt_to_champions: f64,
+    pub magic_damage_dealt_to_champions: f64,
+    pub true_damage_dealt_to_champions: f64,
     pub total_damage_taken: f64,
     pub gold_earned: f64,
     pub total_minions_killed: f64,

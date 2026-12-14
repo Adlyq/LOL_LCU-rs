@@ -237,19 +237,19 @@ fn paint_score_sections(
     pen: HPEN,
 ) {
     const NAME_X: i32 = 0;
-    const SCORE_X: i32 = 200;
-    const KDA_X: i32 = 255;
-    const WIN_X: i32 = 310;
-    const DG_X: i32 = 375;
-    const CHAMPION_X: i32 = 440;
-    const TIER_X: i32 = 535;
+    const SCORE_X: i32 = 220;
+    const KDA_X: i32 = 280;
+    const WIN_X: i32 = 340;
+    const DG_X: i32 = 410;
+    const CHAMPION_X: i32 = 480;
+    const TIER_X: i32 = 580;
 
-    const NAME_W: i32 = 200;
-    const SCORE_W: i32 = 55;
-    const KDA_W: i32 = 55;
-    const WIN_W: i32 = 65;
-    const DG_W: i32 = 65;
-    const CHAMPION_W: i32 = 95;
+    const NAME_W: i32 = 220;
+    const SCORE_W: i32 = 60;
+    const KDA_W: i32 = 60;
+    const WIN_W: i32 = 70;
+    const DG_W: i32 = 70;
+    const CHAMPION_W: i32 = 100;
     const TIER_W: i32 = 45;
 
     let row_height = style.line_height;
@@ -396,15 +396,20 @@ unsafe fn paint_last_match(
     pen: HPEN,
 ) {
     const ID_X: i32 = 0;
-    const CHAMPION_X: i32 = 150;
-    const KDA_X: i32 = 250;
-    const DAMAGE_X: i32 = 340;
-    const TAKEN_X: i32 = 580;
-    const ITEMS_X: i32 = 820;
-    const BAR_W: i32 = 110;
+    const CHAMPION_X: i32 = 140;
+    const KDA_X: i32 = 220;
+    const SCORE_X: i32 = 290;
+    const DAMAGE_X: i32 = 360;
+    const TAKEN_X: i32 = 730;
+    const ITEMS_X: i32 = 890;
+    const TAKEN_BAR_W: i32 = 50;
     const BAR_H: i32 = 10;
     const ICON_SIZE: i32 = 22;
+    const CHAMPION_ICON_SIZE: i32 = 26;
     const ICON_GAP: i32 = 2;
+    const PHYSICAL_COLOR: [u8; 3] = [255, 90, 90];
+    const MAGIC_COLOR: [u8; 3] = [90, 160, 255];
+    const TRUE_COLOR: [u8; 3] = [235, 235, 235];
 
     let row_height = style.line_height.max(26) + 2;
     let text_color = theme::row_color(&HudRowKind::LastMatch, style);
@@ -416,11 +421,12 @@ unsafe fn paint_last_match(
         let old_font = SelectObject(hdc, font);
 
         for (column, width, label, align) in [
-            (ID_X, 150, "ID", CellAlign::Left),
-            (CHAMPION_X, 100, "英雄", CellAlign::Left),
-            (KDA_X, 80, "KDA", CellAlign::Right),
-            (DAMAGE_X, BAR_W, "伤害", CellAlign::Left),
-            (TAKEN_X, BAR_W, "承伤", CellAlign::Left),
+            (ID_X, 140, "ID", CellAlign::Left),
+            (CHAMPION_X, 80, "英雄", CellAlign::Left),
+            (KDA_X, 70, "KDA", CellAlign::Right),
+            (SCORE_X, 60, "评分", CellAlign::Right),
+            (DAMAGE_X, 360, "伤害 物/法/真", CellAlign::Left),
+            (TAKEN_X, 150, "承伤", CellAlign::Left),
             (ITEMS_X, 150, "装备", CellAlign::Left),
         ] {
             draw_cell(hdc, label, x + column, y + 2, width, align, text_color, pen);
@@ -445,59 +451,93 @@ unsafe fn paint_last_match(
                     &row.player,
                     x + ID_X,
                     y + 2,
-                    150,
+                    140,
                     CellAlign::Left,
                     text_color,
                     pen,
                 );
-                draw_cell(
-                    hdc,
-                    &row.champion,
-                    x + CHAMPION_X,
-                    y + 2,
-                    100,
-                    CellAlign::Left,
-                    text_color,
-                    pen,
-                );
+                if let Some(icon) = &row.champion_icon {
+                    blit_icon(
+                        pixels,
+                        window_width,
+                        window_height,
+                        x + CHAMPION_X + (80 - CHAMPION_ICON_SIZE) / 2,
+                        y + (row_height - CHAMPION_ICON_SIZE) / 2,
+                        CHAMPION_ICON_SIZE,
+                        icon,
+                    );
+                } else {
+                    draw_cell(
+                        hdc,
+                        &row.champion,
+                        x + CHAMPION_X,
+                        y + 2,
+                        80,
+                        CellAlign::Left,
+                        text_color,
+                        pen,
+                    );
+                }
                 let kda = format!("{:.0}/{:.0}/{:.0}", row.kills, row.deaths, row.assists);
                 draw_cell(
                     hdc,
                     &kda,
                     x + KDA_X,
                     y + 2,
-                    80,
+                    70,
                     CellAlign::Right,
                     text_color,
                     pen,
-                );
-
-                paint_bar(
-                    pixels,
-                    window_width,
-                    window_height,
-                    x + DAMAGE_X,
-                    y + (row_height - BAR_H) / 2,
-                    BAR_W,
-                    BAR_H,
-                    row.damage_share,
-                    style.palette.damage_bar,
-                );
-                let damage_text = format!(
-                    "{:.1}k {:.0}%",
-                    row.damage / 1000.0,
-                    row.damage_share * 100.0
                 );
                 draw_cell(
                     hdc,
-                    &damage_text,
-                    x + DAMAGE_X + BAR_W + 6,
+                    &format!("{:.1}", row.akari_score),
+                    x + SCORE_X,
                     y + 2,
-                    TAKEN_X - (DAMAGE_X + BAR_W + 6),
+                    60,
                     CellAlign::Right,
-                    text_color,
+                    theme::color(style.palette.accent),
                     pen,
                 );
+
+                let damage_segments = [
+                    (
+                        format!(
+                            "物 {:.1}k {:.0}%",
+                            row.damage_physical / 1000.0,
+                            row.damage_physical_share * 100.0
+                        ),
+                        PHYSICAL_COLOR,
+                    ),
+                    (
+                        format!(
+                            "法 {:.1}k {:.0}%",
+                            row.damage_magic / 1000.0,
+                            row.damage_magic_share * 100.0
+                        ),
+                        MAGIC_COLOR,
+                    ),
+                    (
+                        format!(
+                            "真 {:.1}k {:.0}%",
+                            row.damage_true / 1000.0,
+                            row.damage_true_share * 100.0
+                        ),
+                        TRUE_COLOR,
+                    ),
+                ];
+                for (index, (text, color)) in damage_segments.iter().enumerate() {
+                    draw_cell(
+                        hdc,
+                        text,
+                        x + DAMAGE_X + index as i32 * 120,
+                        y + 2,
+                        120,
+                        CellAlign::Left,
+                        theme::color(*color),
+                        pen,
+                    );
+                }
 
                 paint_bar(
                     pixels,
@@ -505,7 +545,7 @@ unsafe fn paint_last_match(
                     window_height,
                     x + TAKEN_X,
                     y + (row_height - BAR_H) / 2,
-                    BAR_W,
+                    TAKEN_BAR_W,
                     BAR_H,
                     row.damage_taken_share,
                     style.palette.taken_bar,
@@ -518,9 +558,9 @@ unsafe fn paint_last_match(
                 draw_cell(
                     hdc,
                     &taken_text,
-                    x + TAKEN_X + BAR_W + 6,
+                    x + TAKEN_X + TAKEN_BAR_W + 6,
                     y + 2,
-                    ITEMS_X - (TAKEN_X + BAR_W + 6),
+                    ITEMS_X - (TAKEN_X + TAKEN_BAR_W + 6),
                     CellAlign::Right,
                     text_color,
                     pen,
