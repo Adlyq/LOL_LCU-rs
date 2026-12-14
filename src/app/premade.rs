@@ -29,6 +29,8 @@ pub struct TeamPremade {
 #[derive(Debug, Clone)]
 pub struct PremadeGroup {
     pub summoner_names: Vec<String>,
+    /// 与 `summoner_names` 对齐的英雄 ID，0 表示未知。
+    pub champion_ids: Vec<i64>,
     pub times: usize,
     pub tags: Vec<TeamTag>,
 }
@@ -187,18 +189,17 @@ pub fn analyze_teams(
             {
                 continue;
             }
-            let summoner_names = group
-                .players
-                .iter()
-                .map(|puuid| {
-                    team.iter()
-                        .find(|player| &player.puuid == puuid)
-                        .map_or_else(
-                            || puuid[..8.min(puuid.len())].to_owned(),
-                            |player| player.display_name.clone(),
-                        )
-                })
-                .collect();
+            let mut summoner_names = Vec::new();
+            let mut champion_ids = Vec::new();
+            for puuid in &group.players {
+                if let Some(player) = team.iter().find(|player| &player.puuid == puuid) {
+                    summoner_names.push(player.display_name.clone());
+                    champion_ids.push(player.champion_id.unwrap_or(0));
+                } else {
+                    summoner_names.push(puuid[..8.min(puuid.len())].to_owned());
+                    champion_ids.push(0);
+                }
+            }
             let group_analyses: Vec<&PlayerAnalysis> = group
                 .players
                 .iter()
@@ -206,6 +207,7 @@ pub fn analyze_teams(
                 .collect();
             groups.push(PremadeGroup {
                 summoner_names,
+                champion_ids,
                 times: group.times,
                 tags: team_analysis::classify_group(&group_analyses),
             });
@@ -453,9 +455,16 @@ fn tag_label(tags: &[TeamTag]) -> Option<&'static str> {
     }
 }
 
-fn format_team(team: &TeamPremade) -> Option<String> {
+/// 组黑输出的一行：文本 + 该组成员英雄 ID（用于头像）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PremadeLine {
+    pub text: String,
+    pub champion_ids: Vec<i64>,
+}
+
+fn build_team_lines(team: &TeamPremade) -> Vec<PremadeLine> {
     if team.groups.is_empty() {
-        return None;
+        return Vec::new();
     }
 
     let header = team.summary.as_ref().map_or_else(
@@ -468,47 +477,66 @@ fn format_team(team: &TeamPremade) -> Option<String> {
         },
     );
 
-    let mut lines = vec![header];
+    let mut lines = vec![PremadeLine {
+        text: header,
+        champion_ids: Vec::new(),
+    }];
     for (index, group) in team.groups.iter().enumerate() {
         let label = char::from(b'A' + (index as u8 % 26));
-        let mut line = format!(
-            "  {label} {}黑（{}局）：{}",
+        let mut text = format!(
+            "  {label} {}黑（{}局）",
             group.summoner_names.len(),
-            group.times,
-            group.summoner_names.join(" / ")
+            group.times
         );
         if let Some(tag) = tag_label(&group.tags) {
-            let _ = write!(line, " [{tag}]");
+            let _ = write!(text, " [{tag}]");
         }
-        lines.push(line);
+        lines.push(PremadeLine {
+            text,
+            champion_ids: group.champion_ids.clone(),
+        });
     }
-    Some(lines.join("\n"))
+    lines
 }
 
-pub fn format_premade_message(
+pub fn build_premade_lines(
     my_team: &TeamPremade,
     their_team: &TeamPremade,
     my_side: Option<u32>,
     _their_side: Option<u32>,
-) -> String {
+) -> Vec<PremadeLine> {
     let side_label = match my_side {
         Some(100) => "[蓝方]",
         Some(200) => "[红方]",
         _ => "",
     };
 
-    let mut parts = vec![format!("[对局组黑分析] {side_label}")];
-    if let Some(block) = format_team(my_team) {
-        parts.push(block);
+    let mut lines = vec![PremadeLine {
+        text: format!("[对局组黑分析] {side_label}"),
+        champion_ids: Vec::new(),
+    }];
+    lines.extend(build_team_lines(my_team));
+    lines.extend(build_team_lines(their_team));
+    if lines.len() == 1 {
+        lines.push(PremadeLine {
+            text: "纯路人局".to_owned(),
+            champion_ids: Vec::new(),
+        });
     }
-    if let Some(block) = format_team(their_team) {
-        parts.push(block);
-    }
+    lines
+}
 
-    if parts.len() == 1 {
-        return format!("{}\n纯路人局", parts[0]);
-    }
-    parts.join("\n")
+pub fn format_premade_message(
+    my_team: &TeamPremade,
+    their_team: &TeamPremade,
+    my_side: Option<u32>,
+    their_side: Option<u32>,
+) -> String {
+    build_premade_lines(my_team, their_team, my_side, their_side)
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

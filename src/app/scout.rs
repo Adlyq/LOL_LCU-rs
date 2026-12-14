@@ -14,7 +14,7 @@ use crate::app::event::{AppEvent, ScoutTarget};
 use crate::app::icons::IconService;
 use crate::app::matches::MatchRepository;
 use crate::app::premade::{self, TeamSnapshot};
-use crate::app::viewmodel::{GameIcon, ScoreRow};
+use crate::app::viewmodel::{GameIcon, HudRow, HudRowKind, ScoreRow};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::MatchData;
 use crate::providers::champion_data::{
@@ -122,19 +122,37 @@ impl ScoutService {
             &analyses,
             options.threshold,
         );
-        let premade_message =
-            premade::format_premade_message(&my_result, &their_result, my_side, their_side);
+        let static_data = self.static_data.get().await;
+        let mut premade_rows = Vec::new();
+        for line in premade::build_premade_lines(&my_result, &their_result, my_side, their_side) {
+            let mut icons = Vec::new();
+            for champion_id in line.champion_ids {
+                if champion_id <= 0 {
+                    continue;
+                }
+                if let Some(icon) = self
+                    .icons
+                    .champion(&self.api, &self.static_data, champion_id)
+                    .await
+                {
+                    icons.push((*icon).clone());
+                }
+            }
+            premade_rows.push(HudRow {
+                text: line.text,
+                kind: HudRowKind::Premade,
+                icons,
+            });
+        }
 
         let _ = self
             .event_tx
             .send(AppEvent::ScoutResult {
                 puuid: "TEAM_PREMADE".to_string(),
-                content: premade_message,
+                rows: premade_rows,
                 target: ScoutTarget::Premade,
             })
             .await;
-
-        let static_data = self.static_data.get().await;
         for (target, team) in [
             (ScoutTarget::MyTeam, &my_team),
             (ScoutTarget::EnemyTeam, &their_team),

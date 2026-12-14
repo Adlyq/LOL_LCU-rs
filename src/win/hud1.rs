@@ -98,10 +98,29 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 outline_pen,
             );
         } else {
+            const MEMBER_ICON_SIZE: i32 = 22;
+            const MEMBER_ICON_GAP: i32 = 2;
             for row in &view_model.hud1_lines {
                 let color = theme::row_color(&row.kind, &view_model.hud_style);
                 let old_font = SelectObject(memory_dc, font);
                 draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
+                if !row.icons.is_empty() {
+                    let text_width = measure_text(memory_dc, &row.text);
+                    let mut icon_x = x + text_width + 8;
+                    let icon_y = y + (view_model.hud_style.line_height - MEMBER_ICON_SIZE) / 2;
+                    for icon in &row.icons {
+                        blit_icon(
+                            pixels,
+                            window_width,
+                            window_height,
+                            icon_x,
+                            icon_y,
+                            MEMBER_ICON_SIZE,
+                            icon,
+                        );
+                        icon_x += MEMBER_ICON_SIZE + MEMBER_ICON_GAP;
+                    }
+                }
                 SelectObject(memory_dc, old_font);
                 y += view_model.hud_style.line_height;
             }
@@ -481,18 +500,21 @@ unsafe fn paint_last_match(
     const KDA_X: i32 = 220;
     const SCORE_X: i32 = 290;
     const DAMAGE_X: i32 = 360;
-    const TAKEN_X: i32 = 730;
-    const ITEMS_X: i32 = 890;
+    const DAMAGE_W: i32 = 150;
+    const TAKEN_X: i32 = 530;
+    const ITEMS_X: i32 = 680;
     const TAKEN_BAR_W: i32 = 50;
+    const DAMAGE_BAR_H: i32 = 6;
+    const DAMAGE_BAR_TOP: i32 = 23;
     const BAR_H: i32 = 10;
     const ICON_SIZE: i32 = 22;
     const CHAMPION_ICON_SIZE: i32 = 26;
     const ICON_GAP: i32 = 2;
-    const PHYSICAL_COLOR: [u8; 3] = [255, 90, 90];
-    const MAGIC_COLOR: [u8; 3] = [90, 160, 255];
-    const TRUE_COLOR: [u8; 3] = [235, 235, 235];
+    const PHYSICAL_COLOR: [u8; 3] = [216, 120, 72];
+    const MAGIC_COLOR: [u8; 3] = [72, 144, 192];
+    const TRUE_COLOR: [u8; 3] = [190, 190, 190];
 
-    let row_height = style.line_height.max(26) + 2;
+    let row_height = style.line_height.max(34) + 2;
     let text_color = theme::row_color(&HudRowKind::LastMatch, style);
     let my_team_color = theme::row_color(&HudRowKind::MyTeamHeader, style);
     let enemy_team_color = theme::row_color(&HudRowKind::EnemyTeamHeader, style);
@@ -506,7 +528,7 @@ unsafe fn paint_last_match(
             (CHAMPION_X, 80, "英雄", CellAlign::Left),
             (KDA_X, 70, "KDA", CellAlign::Right),
             (SCORE_X, 60, "评分", CellAlign::Right),
-            (DAMAGE_X, 360, "伤害 物/法/真", CellAlign::Left),
+            (DAMAGE_X, DAMAGE_W, "伤害", CellAlign::Left),
             (TAKEN_X, 150, "承伤", CellAlign::Left),
             (ITEMS_X, 150, "装备", CellAlign::Left),
         ] {
@@ -522,6 +544,12 @@ unsafe fn paint_last_match(
             };
             draw_optimized_stroked_text(hdc, &team.name, x + ID_X, y + 2, team_color, pen);
             y += row_height;
+
+            let team_max_damage = team
+                .rows
+                .iter()
+                .map(|row| row.damage_physical + row.damage_magic + row.damage_true)
+                .fold(0.0, f64::max);
 
             for row in &team.rows {
                 if y + row_height > window_height {
@@ -581,44 +609,30 @@ unsafe fn paint_last_match(
                     pen,
                 );
 
-                let damage_segments = [
-                    (
-                        format!(
-                            "物 {:.1}k {:.0}%",
-                            row.damage_physical / 1000.0,
-                            row.damage_physical_share * 100.0
-                        ),
-                        PHYSICAL_COLOR,
-                    ),
-                    (
-                        format!(
-                            "法 {:.1}k {:.0}%",
-                            row.damage_magic / 1000.0,
-                            row.damage_magic_share * 100.0
-                        ),
-                        MAGIC_COLOR,
-                    ),
-                    (
-                        format!(
-                            "真 {:.1}k {:.0}%",
-                            row.damage_true / 1000.0,
-                            row.damage_true_share * 100.0
-                        ),
-                        TRUE_COLOR,
-                    ),
-                ];
-                for (index, (text, color)) in damage_segments.iter().enumerate() {
-                    draw_cell(
-                        hdc,
-                        text,
-                        x + DAMAGE_X + index as i32 * 120,
-                        y + 2,
-                        120,
-                        CellAlign::Left,
-                        theme::color(*color),
-                        pen,
-                    );
-                }
+                let total_damage = row.damage_physical + row.damage_magic + row.damage_true;
+                draw_cell(
+                    hdc,
+                    &format_thousands(total_damage),
+                    x + DAMAGE_X,
+                    y + 2,
+                    DAMAGE_W,
+                    CellAlign::Left,
+                    text_color,
+                    pen,
+                );
+                paint_damage_bar(
+                    pixels,
+                    window_width,
+                    window_height,
+                    x + DAMAGE_X,
+                    y + DAMAGE_BAR_TOP,
+                    DAMAGE_W,
+                    DAMAGE_BAR_H,
+                    total_damage,
+                    team_max_damage,
+                    [row.damage_physical, row.damage_magic, row.damage_true],
+                    [PHYSICAL_COLOR, MAGIC_COLOR, TRUE_COLOR],
+                );
 
                 paint_bar(
                     pixels,
@@ -666,6 +680,85 @@ unsafe fn paint_last_match(
         }
 
         SelectObject(hdc, old_font);
+    }
+}
+
+fn format_thousands(value: f64) -> String {
+    let digits = format!("{:.0}", value.max(0.0));
+    let mut reversed = String::new();
+    for (index, digit) in digits.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            reversed.push(',');
+        }
+        reversed.push(digit);
+    }
+    reversed.chars().rev().collect()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "伤害条需要像素表面、尺寸、坐标、比例与配色"
+)]
+fn paint_damage_bar(
+    pixels: &mut [u32],
+    window_width: i32,
+    window_height: i32,
+    x: i32,
+    y: i32,
+    bar_width: i32,
+    bar_height: i32,
+    total: f64,
+    team_max: f64,
+    damage: [f64; 3],
+    colors: [[u8; 3]; 3],
+) {
+    fill_rect(
+        pixels,
+        window_width,
+        window_height,
+        x,
+        y,
+        bar_width,
+        bar_height,
+        [45, 45, 45],
+    );
+    if total <= 0.0 || team_max <= 0.0 {
+        return;
+    }
+    let overall = (f64::from(bar_width) * (total / team_max).clamp(0.0, 1.0)).round() as i32;
+    if overall <= 0 {
+        return;
+    }
+
+    let mut offset = 0;
+    for index in 0..2 {
+        let width = (f64::from(overall) * (damage[index] / total)).round() as i32;
+        let width = width.clamp(0, overall - offset);
+        if width > 0 {
+            fill_rect(
+                pixels,
+                window_width,
+                window_height,
+                x + offset,
+                y,
+                width,
+                bar_height,
+                colors[index],
+            );
+        }
+        offset += width;
+    }
+    if offset < overall {
+        fill_rect(
+            pixels,
+            window_width,
+            window_height,
+            x + offset,
+            y,
+            overall - offset,
+            bar_height,
+            colors[2],
+        );
     }
 }
 

@@ -73,7 +73,7 @@ pub struct MainLoop {
     reconnect_generation: u64,
 
     // 缓存分析结果以便重新排序渲染
-    premade_message: String,
+    premade_rows: Vec<HudRow>,
     my_scores: HashMap<String, ScoreRow>,
     their_scores: HashMap<String, ScoreRow>,
 
@@ -141,7 +141,7 @@ impl MainLoop {
             accept_scheduled: false,
             play_again_generation: 0,
             reconnect_generation: 0,
-            premade_message: String::new(),
+            premade_rows: Vec::new(),
             my_scores: HashMap::new(),
             their_scores: HashMap::new(),
             shutdown,
@@ -293,10 +293,10 @@ impl MainLoop {
                 }
                 AppEvent::ScoutResult {
                     puuid,
-                    content,
+                    rows,
                     target,
                 } => {
-                    self.handle_scout_result(puuid, content, target).await;
+                    self.handle_scout_result(puuid, rows, target).await;
                 }
                 AppEvent::ScoutScore { puuid, row, target } => {
                     self.handle_scout_score(puuid, row, target);
@@ -359,6 +359,7 @@ impl MainLoop {
                         vec![HudRow {
                             text: message,
                             kind: HudRowKind::Augment,
+                            icons: Vec::new(),
                         }]
                     });
                     view_model.augment_panel_visible = true;
@@ -407,7 +408,7 @@ impl MainLoop {
     }
 
     fn reset_scout_results(&mut self) {
-        self.premade_message.clear();
+        self.premade_rows.clear();
         self.my_scores.clear();
         self.their_scores.clear();
     }
@@ -1139,7 +1140,12 @@ impl MainLoop {
         }
     }
 
-    async fn handle_scout_result(&mut self, _puuid: String, content: String, target: ScoutTarget) {
+    async fn handle_scout_result(
+        &mut self,
+        _puuid: String,
+        rows: Vec<HudRow>,
+        target: ScoutTarget,
+    ) {
         let phase = self.view_model_tx.borrow().current_phase.clone();
         if matches!(
             phase.as_str(),
@@ -1148,7 +1154,7 @@ impl MainLoop {
             return;
         }
         if target == ScoutTarget::Premade {
-            self.premade_message = content;
+            self.premade_rows = rows;
             self.rebuild_hud();
         }
     }
@@ -1184,21 +1190,12 @@ impl MainLoop {
         if let Some(row) = self.selected_champion_row() {
             rows.push(row);
         }
-        if !self.premade_message.is_empty() {
-            for line in self.premade_message.lines() {
-                let kind = if line.is_empty() {
-                    HudRowKind::Info
-                } else {
-                    HudRowKind::Premade
-                };
-                rows.push(HudRow {
-                    text: line.to_string(),
-                    kind,
-                });
-            }
+        if !self.premade_rows.is_empty() {
+            rows.extend(self.premade_rows.iter().cloned());
             rows.push(HudRow {
                 text: String::new(),
                 kind: HudRowKind::Info,
+                icons: Vec::new(),
             });
         }
         if !self.my_scores.is_empty() {
@@ -1258,6 +1255,7 @@ impl MainLoop {
         Some(HudRow {
             text,
             kind: HudRowKind::ChampionDetail,
+            icons: Vec::new(),
         })
     }
 
@@ -1317,6 +1315,7 @@ impl MainLoop {
             view_model.augment_lines = vec![HudRow {
                 text: "未获取到当前英雄".to_string(),
                 kind: HudRowKind::Augment,
+                icons: Vec::new(),
             }];
             self.send_vm(view_model);
             return;

@@ -248,10 +248,12 @@ pub struct ViewModel {
 }
 
 /// HUD1 的一行文本及其展示类别。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HudRow {
     pub text: String,
     pub kind: HudRowKind,
+    /// 行内附加图标（组黑成员头像）。
+    pub icons: Vec<GameIcon>,
 }
 
 /// HUD1 行的展示语义：业务层标注，UI 只负责映射样式。

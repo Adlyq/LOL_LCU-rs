@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::app::viewmodel::{
-    AugmentColumn, HudFontRole, HudPalettePreset, LastMatchPanel, ScoreRow,
+    AugmentColumn, HudFontRole, HudPalettePreset, HudRow, LastMatchPanel, ScoreRow,
 };
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
@@ -42,7 +42,7 @@ pub enum AppEvent {
     /// 战绩分析结果 (组黑排版文本)。
     ScoutResult {
         puuid: String,
-        content: String,
+        rows: Vec<HudRow>,
         target: ScoutTarget,
     },
 
