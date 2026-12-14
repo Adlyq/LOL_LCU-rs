@@ -291,7 +291,6 @@ fn has_full_team(game: &MatchData, puuid: &str) -> bool {
 fn score_row(name: &str, analysis: &PlayerAnalysis, champion: Option<&ChampionStat>) -> ScoreRow {
     ScoreRow {
         name: name.to_owned(),
-        count: analysis.count,
         score: analysis.akari.total,
         kda: analysis.avg_kda,
         win_rate: analysis.win_rate,

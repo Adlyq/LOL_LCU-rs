@@ -237,17 +237,15 @@ fn paint_score_sections(
     pen: HPEN,
 ) {
     const NAME_X: i32 = 0;
-    const COUNT_X: i32 = 190;
-    const SCORE_X: i32 = 235;
-    const KDA_X: i32 = 285;
-    const WIN_X: i32 = 340;
-    const DG_X: i32 = 405;
-    const CHAMPION_X: i32 = 470;
-    const TIER_X: i32 = 565;
+    const SCORE_X: i32 = 200;
+    const KDA_X: i32 = 255;
+    const WIN_X: i32 = 310;
+    const DG_X: i32 = 375;
+    const CHAMPION_X: i32 = 440;
+    const TIER_X: i32 = 535;
 
-    const NAME_W: i32 = 190;
-    const COUNT_W: i32 = 45;
-    const SCORE_W: i32 = 50;
+    const NAME_W: i32 = 200;
+    const SCORE_W: i32 = 55;
     const KDA_W: i32 = 55;
     const WIN_W: i32 = 65;
     const DG_W: i32 = 65;
@@ -265,7 +263,6 @@ fn paint_score_sections(
 
         for (column, width, label, align) in [
             (NAME_X, NAME_W, "玩家", CellAlign::Left),
-            (COUNT_X, COUNT_W, "局", CellAlign::Right),
             (SCORE_X, SCORE_W, "评分", CellAlign::Right),
             (KDA_X, KDA_W, "KDA", CellAlign::Right),
             (WIN_X, WIN_W, "胜率", CellAlign::Right),
@@ -305,16 +302,6 @@ fn paint_score_sections(
                     y,
                     NAME_W,
                     CellAlign::Left,
-                    text_color,
-                    pen,
-                );
-                draw_cell(
-                    hdc,
-                    &row.count.to_string(),
-                    x + COUNT_X,
-                    y,
-                    COUNT_W,
-                    CellAlign::Right,
                     text_color,
                     pen,
                 );

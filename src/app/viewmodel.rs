@@ -269,7 +269,6 @@ pub enum HudRowKind {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ScoreRow {
     pub name: String,
-    pub count: usize,
     pub score: f64,
     pub kda: f64,
     pub win_rate: f64,
