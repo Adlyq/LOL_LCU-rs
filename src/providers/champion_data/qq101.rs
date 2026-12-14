@@ -135,7 +135,7 @@ fn parse_dated_champions(result: &str) -> Result<Vec<ChampionStat>, ChampionData
         return Ok(Vec::new());
     }
     let payload: DatedPayload = serde_json::from_str(result)?;
-    Ok(split_rows(&payload.listcollect, '_', '#')
+    let mut champions: Vec<ChampionStat> = split_rows(&payload.listcollect, '_', '#')
         .into_iter()
         .filter_map(|row| {
             let champion_id = integer(&row, 0)?;
@@ -147,7 +147,38 @@ fn parse_dated_champions(result: &str) -> Result<Vec<ChampionStat>, ChampionData
                 tier: None,
             })
         })
-        .collect())
+        .collect();
+    assign_tiers(&mut champions);
+    Ok(champions)
+}
+
+/// QQ101 的大乱斗/海克斯榜只给排名，没有梯度；按排名百分位折算 T1–T5。
+fn assign_tiers(champions: &mut [ChampionStat]) {
+    let total = champions
+        .iter()
+        .filter(|champion| champion.rank.is_some())
+        .count();
+    if total == 0 {
+        return;
+    }
+    for champion in champions.iter_mut() {
+        let Some(rank) = champion.rank else {
+            continue;
+        };
+        let rank = rank.max(1) as usize;
+        let tier = if rank * 10 <= total {
+            1
+        } else if rank * 10 <= total * 3 {
+            2
+        } else if rank * 10 <= total * 6 {
+            3
+        } else if rank * 10 <= total * 9 {
+            4
+        } else {
+            5
+        };
+        champion.tier = Some(tier);
+    }
 }
 
 fn parse_ranked_champions(result: &str) -> Result<Vec<ChampionStat>, ChampionDataError> {
@@ -353,6 +384,32 @@ mod tests {
         assert_eq!(champions[0].champion_id, 266);
         assert_eq!(champions[0].win_rate, Some(0.5412));
         assert_eq!(champions[0].rank, Some(1));
+    }
+
+    #[test]
+    fn assigns_tiers_from_rank_percentile() {
+        let rows = (1..=10)
+            .map(|rank| format!("{rank}_{rank}_未变化_0.5_0.1"))
+            .collect::<Vec<_>>()
+            .join("#");
+        let result = format!(r#"{{"listcollect":"{rows}"}}"#);
+        let champions = parse_dated_champions(&result).expect("应能解析英雄行");
+        let tiers: Vec<Option<i64>> = champions.iter().map(|champion| champion.tier).collect();
+        assert_eq!(
+            tiers,
+            vec![
+                Some(1),
+                Some(2),
+                Some(2),
+                Some(3),
+                Some(3),
+                Some(3),
+                Some(4),
+                Some(4),
+                Some(4),
+                Some(5)
+            ]
+        );
     }
 
     #[test]

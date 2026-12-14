@@ -172,6 +172,7 @@ pub fn resolve_mode(preference: ChampionDataMode, game_mode: Option<&str>) -> Op
         ChampionDataMode::Auto => game_mode.and_then(|mode| match mode {
             "CLASSIC" => Some(ResolvedMode::Ranked),
             "ARAM" => Some(ResolvedMode::Aram),
+            "KIWI" => Some(ResolvedMode::AramMayhem),
             _ => None,
         }),
     }
@@ -232,6 +233,11 @@ mod tests {
         assert_eq!(
             resolve_mode(ChampionDataMode::Auto, Some("CLASSIC")),
             Some(ResolvedMode::Ranked)
+        );
+        assert_eq!(
+            resolve_mode(ChampionDataMode::Auto, Some("KIWI")),
+            Some(ResolvedMode::AramMayhem),
+            "海克斯大乱斗的 gameMode 是 KIWI"
         );
         assert_eq!(resolve_mode(ChampionDataMode::Auto, Some("CHERRY")), None);
         assert_eq!(

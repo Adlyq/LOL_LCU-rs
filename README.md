@@ -41,7 +41,7 @@ cargo check --target x86_64-pc-windows-gnu
 ```toml
 auto_accept_delay_secs = 5
 premade_threshold = 5
-champion_data_mode = "aram_mayhem"
+champion_data_mode = "auto"
 
 [hud_style]
 title_font_size = 22
@@ -99,7 +99,7 @@ LCU WebSocket / 托盘 / F1 / 定时器 / HUD2 点击
 ## 实现要点
 
 - LCU 使用本地自签名证书，HTTP 与 WebSocket 都显式忽略证书校验；认证为 `Basic base64("riot:<remoting-auth-token>")`。
-- 英雄数据不经过 LCU：国服区服走 QQ101，外服走 OP.GG；模式按 `gameData.queue.gameMode` 自动选择，海克斯大乱斗需在配置中把 `champion_data_mode` 设为 `aram_mayhem`。
+- 英雄数据不经过 LCU：国服区服走 QQ101，外服走 OP.GG；模式按 `gameData.queue.gameMode` 自动选择（`KIWI` 即海克斯大乱斗）；LCU 未给出 `gameMode` 时可用 `champion_data_mode` 强制指定。
 - 战绩优先走 LCU 本地接口，为空或失败时回退 SGP（国服走腾讯 `bgp` 域名）。
 - 网络数据带缓存与重试：战绩/对局详情跨 Scout 复用，结算或断线失效；英雄与静态名称数据有 TTL、并发去重和指数退避。
 - HUD 为分层窗口：HUD1 全屏透明穿透，HUD2 独立窗口覆盖板凳席，通过 `WM_NCHITTEST` 只响应槽位点击。
