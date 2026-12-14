@@ -128,9 +128,11 @@ pub struct ChampionAugmentStat {
 /// 是否国服区服。
 pub fn is_china_region(region: &str) -> bool {
     let region = region.to_lowercase();
-    ["hn", "tj", "sh", "gz", "cq", "nj", "bj"]
-        .iter()
-        .any(|prefix| region.starts_with(prefix))
+    [
+        "hn", "tj", "sh", "gz", "cq", "nj", "bj", "tencent", "cn", "china",
+    ]
+    .iter()
+    .any(|prefix| region.starts_with(prefix))
 }
 
 /// LCU 区服到 OP.GG 区服代码的映射。
@@ -180,7 +182,13 @@ pub fn resolve_source(preference: ChampionDataSource, region: &str) -> Option<So
     match preference {
         ChampionDataSource::Off => None,
         ChampionDataSource::Qq101 => Some(SourceKind::Qq101),
-        ChampionDataSource::Opgg => opgg_region(region).map(|_| SourceKind::Opgg),
+        ChampionDataSource::Opgg => {
+            if is_china_region(region) {
+                Some(SourceKind::Qq101)
+            } else {
+                opgg_region(region).map(|_| SourceKind::Opgg)
+            }
+        }
         ChampionDataSource::Auto => {
             if is_china_region(region) {
                 Some(SourceKind::Qq101)
@@ -203,6 +211,8 @@ mod tests {
         assert!(is_china_region("hn1"));
         assert!(is_china_region("HN10"));
         assert!(is_china_region("tj100"));
+        assert!(is_china_region("tencent"));
+        assert!(is_china_region("cn"));
         assert!(!is_china_region("kr"));
     }
 
@@ -237,8 +247,17 @@ mod tests {
             Some(SourceKind::Qq101)
         );
         assert_eq!(
+            resolve_source(ChampionDataSource::Auto, "tencent"),
+            Some(SourceKind::Qq101)
+        );
+        assert_eq!(
             resolve_source(ChampionDataSource::Auto, "kr"),
             Some(SourceKind::Opgg)
+        );
+        assert_eq!(
+            resolve_source(ChampionDataSource::Opgg, "hn1"),
+            Some(SourceKind::Qq101),
+            "国服无法使用 OP.GG 时回退 QQ101"
         );
         assert_eq!(resolve_source(ChampionDataSource::Auto, "unknown"), None);
         assert_eq!(resolve_source(ChampionDataSource::Off, "kr"), None);

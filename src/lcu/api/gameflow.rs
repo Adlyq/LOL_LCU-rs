@@ -52,10 +52,30 @@ impl LcuClient {
     /// 当前客户端区服（小写，如 `hn1`、`kr`）。
     pub async fn get_region(&self) -> Result<String, LcuApiError> {
         let value = self.get_json("/riotclient/region-locale").await?;
-        Ok(value
+        let region = value
             .get("region")
             .and_then(|region| region.as_str())
-            .unwrap_or_default()
-            .to_lowercase())
+            .unwrap_or_default();
+        if !region.is_empty() {
+            return Ok(region.to_lowercase());
+        }
+
+        let web_region = value
+            .get("webRegion")
+            .and_then(|region| region.as_str())
+            .unwrap_or_default();
+        if web_region.eq_ignore_ascii_case("tencent") {
+            return Ok("tencent".to_owned());
+        }
+
+        let locale = value
+            .get("locale")
+            .and_then(|locale| locale.as_str())
+            .unwrap_or_default();
+        if locale.eq_ignore_ascii_case("zh_cn") {
+            return Ok("tencent".to_owned());
+        }
+
+        Ok(String::new())
     }
 }
