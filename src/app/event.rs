@@ -42,6 +42,7 @@ pub enum AppEvent {
 
     /// 战绩分析结果 (组黑排版文本)。
     ScoutResult {
+        generation: u64,
         puuid: String,
         rows: Vec<HudRow>,
         target: ScoutTarget,
@@ -49,23 +50,34 @@ pub enum AppEvent {
 
     /// 玩家评分结果。
     ScoutScore {
+        generation: u64,
         puuid: String,
         row: ScoreRow,
         target: ScoutTarget,
     },
 
     /// 上一局战绩面板与模拟快照。
-    LastMatch { data: LastMatchData },
+    LastMatch {
+        generation: u64,
+        data: LastMatchData,
+    },
 
     /// 上一局某个参与者的图标加载完成。
     LastMatchIcons {
+        generation: u64,
         participant_id: i64,
         champion_icon: Option<GameIcon>,
         items: Vec<GameIcon>,
     },
 
+    /// 上一局数据加载失败。
+    LastMatchFailed { generation: u64 },
+
     /// 当前对局的英雄数据快照。
-    ChampionData(Arc<ChampionDataSnapshot>),
+    ChampionData {
+        generation: u64,
+        snapshot: Arc<ChampionDataSnapshot>,
+    },
 
     /// 静态名称表加载完成。
     StaticData(Arc<StaticData>),
@@ -75,6 +87,7 @@ pub enum AppEvent {
 
     /// 海克斯强化面板内容。
     AugmentData {
+        generation: u64,
         champion_id: i64,
         rarity: AugmentRarity,
         title: String,

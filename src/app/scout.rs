@@ -72,6 +72,7 @@ impl ScoutService {
         options: ScoutOptions,
         game_mode: Option<String>,
         token: CancellationToken,
+        generation: u64,
     ) {
         let TeamSnapshot {
             my_team,
@@ -107,6 +108,7 @@ impl ScoutService {
                 let _ = self
                     .event_tx
                     .send(AppEvent::ScoutScore {
+                        generation,
                         puuid: player.puuid.clone(),
                         row,
                         target,
@@ -117,6 +119,7 @@ impl ScoutService {
         let _ = self
             .event_tx
             .send(AppEvent::ScoutResult {
+                generation,
                 puuid: "TEAM_PREMADE".to_string(),
                 rows: vec![HudRow {
                     text: "组黑分析加载中…".to_owned(),
@@ -184,6 +187,9 @@ impl ScoutService {
                             .map(|icon| (*icon).clone()),
                         None => None,
                     };
+                    if token.is_cancelled() {
+                        return (puuid, None);
+                    }
                     let row = score_row(
                         &display_name,
                         champion_id.unwrap_or(0),
@@ -193,6 +199,7 @@ impl ScoutService {
                     );
                     let _ = event_tx
                         .send(AppEvent::ScoutScore {
+                            generation,
                             puuid: puuid.clone(),
                             row,
                             target,
@@ -208,7 +215,10 @@ impl ScoutService {
         if let Some(snapshot) = &champion_snapshot {
             let _ = self
                 .event_tx
-                .send(AppEvent::ChampionData(snapshot.clone()))
+                .send(AppEvent::ChampionData {
+                    generation,
+                    snapshot: snapshot.clone(),
+                })
                 .await;
         }
 
@@ -237,8 +247,14 @@ impl ScoutService {
             let mut premade_rows = Vec::new();
             for line in premade::build_premade_lines(&my_result, &their_result, my_side, their_side)
             {
+                if token.is_cancelled() {
+                    return;
+                }
                 let mut icons = Vec::new();
                 for champion_id in line.champion_ids {
+                    if token.is_cancelled() {
+                        return;
+                    }
                     if champion_id <= 0 {
                         continue;
                     }
@@ -260,6 +276,7 @@ impl ScoutService {
             let _ = self
                 .event_tx
                 .send(AppEvent::ScoutResult {
+                    generation,
                     puuid: "TEAM_PREMADE".to_string(),
                     rows: premade_rows,
                     target: ScoutTarget::Premade,
