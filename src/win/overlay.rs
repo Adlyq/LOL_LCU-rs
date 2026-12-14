@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::win::base::SendHwnd;
+use crate::win::renderer::HudRenderer;
 use crate::win::{events, hud1, hud2, tray, winapi};
 use lol_lcu_core::app::event::AppEvent;
 use lol_lcu_core::app::ports::UiPort;
@@ -38,6 +39,7 @@ pub const WM_VM_SHUTDOWN: u32 = WM_USER + 102;
 pub struct WindowState {
     pub view_model: ViewModel,
     pub event_tx: mpsc::Sender<AppEvent>,
+    pub renderer: HudRenderer,
     pub window_width: i32,
     pub window_height: i32,
 }
@@ -234,6 +236,7 @@ fn overlay_message_loop(
     let state = Box::into_raw(Box::new(WindowState {
         view_model: ViewModel::default(),
         event_tx: event_tx.clone(),
+        renderer: HudRenderer::new(),
         window_width: 1,
         window_height: 1,
     }));
@@ -398,7 +401,7 @@ fn overlay_message_loop(
         if needs_paint_hud && unsafe { (*state).view_model.hud1_visible } {
             // SAFETY: hud_hwnd 有效，state 由本线程独占。
             unsafe {
-                hud1::paint_hud(hud_hwnd, &*state);
+                hud1::paint_hud(hud_hwnd, &mut *state);
             }
             needs_paint_hud = false;
         }
@@ -409,7 +412,7 @@ fn overlay_message_loop(
 
             // SAFETY: bench_hwnd 有效，state 由本线程独占。
             unsafe {
-                hud2::paint_bench(bench_hwnd, &*state);
+                hud2::paint_bench(bench_hwnd, &mut *state);
             }
             needs_paint_bench = false;
 

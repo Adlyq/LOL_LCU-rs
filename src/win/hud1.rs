@@ -1,19 +1,13 @@
 //! HUD1: 左上角信息面板。
 
-use std::ffi::c_void;
-use std::{mem, ptr, slice};
+use std::{ptr, slice};
 
 use tracing::trace;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPath, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, DeleteDC,
-    DeleteObject, EndPath, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, StrokePath,
-    TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FW_BOLD, HDC,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT, VARIABLE_PITCH,
+    BeginPath, CreatePen, DeleteObject, EndPath, GetDC, ReleaseDC, SelectObject, SetBkMode,
+    SetTextColor, StrokePath, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, PS_SOLID,
+    TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowRect, UpdateLayeredWindow, HTTRANSPARENT, ULW_ALPHA, WM_NCHITTEST,
@@ -38,7 +32,7 @@ pub unsafe extern "system" fn hud_wnd_proc(
     }
 }
 
-pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
+pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
     // SAFETY: 调用方保证 hwnd 是本进程创建的 HUD 窗口；GDI 对象在使用期间有效并成对释放。
     unsafe {
         trace!("渲染 HUD1 (Path API 优化版)");
@@ -50,66 +44,20 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
             return;
         }
 
+        let WindowState {
+            view_model,
+            renderer,
+            ..
+        } = state;
         let screen_dc = GetDC(HWND::default());
-        let memory_dc = CreateCompatibleDC(screen_dc);
-
-        let bitmap_info = BITMAPINFOHEADER {
-            biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: window_width,
-            biHeight: -window_height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = ptr::null_mut();
-        let bitmap = CreateDIBSection(
-            memory_dc,
-            &BITMAPINFO {
-                bmiHeader: bitmap_info,
-                ..Default::default()
-            },
-            DIB_RGB_COLORS,
-            &mut bits,
-            HANDLE::default(),
+        let font = renderer.font();
+        let prophet_font = renderer.prophet_font();
+        let surface = renderer.hud_surface(screen_dc, window_width, window_height);
+        let memory_dc = surface.memory_dc();
+        ptr::write_bytes(
+            surface.bits(),
             0,
-        )
-        .expect("无法创建 DIBSection");
-        let old_bitmap = SelectObject(memory_dc, bitmap);
-        ptr::write_bytes(bits, 0, (window_width * window_height * 4) as usize);
-
-        let face_name = winapi::to_wide("Microsoft YaHei");
-        let font = CreateFontW(
-            theme::TITLE_FONT_SIZE,
-            0,
-            0,
-            0,
-            FW_BOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            ANTIALIASED_QUALITY.0 as u32,
-            (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
-            PCWSTR(face_name.as_ptr()),
-        );
-        let prophet_font = CreateFontW(
-            theme::SCORE_FONT_SIZE,
-            0,
-            0,
-            0,
-            FW_BOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            ANTIALIASED_QUALITY.0 as u32,
-            (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
-            PCWSTR(face_name.as_ptr()),
+            (window_width * window_height * 4) as usize,
         );
 
         SetBkMode(memory_dc, TRANSPARENT);
@@ -118,21 +66,15 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
         let x = theme::HUD1_X;
 
         // 渲染标题
-        if !state.view_model.hud1_title.is_empty() {
+        if !view_model.hud1_title.is_empty() {
             let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(
-                memory_dc,
-                &state.view_model.hud1_title,
-                x,
-                y,
-                theme::title(),
-            );
+            draw_optimized_stroked_text(memory_dc, &view_model.hud1_title, x, y, theme::title());
             SelectObject(memory_dc, old_font);
             y += theme::TITLE_HEIGHT;
         }
 
         // 渲染列表内容
-        for row in &state.view_model.hud1_lines {
+        for row in &view_model.hud1_lines {
             let color = theme::row_color(&row.kind);
             let font = if matches!(row.kind, HudRowKind::Score { .. }) {
                 prophet_font
@@ -147,7 +89,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
 
         // 后处理：将有像素的区域 Alpha 设为 255
         let pixels =
-            slice::from_raw_parts_mut(bits as *mut u8, (window_width * window_height * 4) as usize);
+            slice::from_raw_parts_mut(surface.bits(), (window_width * window_height * 4) as usize);
         let (pixels, _remainder) = pixels.as_chunks_mut::<4>();
         for pixel in pixels {
             if pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0 {
@@ -179,11 +121,6 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &WindowState) {
             ULW_ALPHA,
         );
 
-        let _ = DeleteObject(font);
-        let _ = DeleteObject(prophet_font);
-        SelectObject(memory_dc, old_bitmap);
-        let _ = DeleteObject(bitmap);
-        let _ = DeleteDC(memory_dc);
         ReleaseDC(HWND::default(), screen_dc);
     }
 }

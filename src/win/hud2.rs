@@ -1,15 +1,11 @@
 //! HUD2: 大乱斗板凳席交互层。
 
-use std::ffi::c_void;
-use std::{mem, ptr, slice};
+use std::{ptr, slice};
 
-use windows::Win32::Foundation::{
-    COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreatePen, DeleteDC, DeleteObject, GetDC, GetStockObject,
-    ReleaseDC, RoundRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, NULL_BRUSH, PS_SOLID,
+    CreatePen, DeleteObject, GetDC, GetStockObject, ReleaseDC, RoundRect, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, NULL_BRUSH, PS_SOLID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, GetWindowRect, UpdateLayeredWindow, GWLP_USERDATA, HTCLIENT,
@@ -194,7 +190,7 @@ fn hit_slot(px: f64, py: f64, state: &WindowState) -> Option<usize> {
     None
 }
 
-pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
+pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
     // SAFETY: 调用方保证 hwnd 是本进程创建的板凳席窗口；GDI 对象在使用期间有效并成对释放。
     unsafe {
         let mut rect = RECT::default();
@@ -205,45 +201,31 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
             return;
         }
 
+        let WindowState {
+            view_model,
+            renderer,
+            window_width,
+            window_height,
+            ..
+        } = state;
+        let lcu_width = *window_width;
+        let lcu_height = *window_height;
+
         // 使用 LCU 实际尺寸计算缩放，而不是 HUD2 窗口自身尺寸
-        let lcu_width = state.window_width;
-        let lcu_height = state.window_height;
         if lcu_width <= 0 || lcu_height <= 0 {
             return;
         }
 
         let screen_dc = GetDC(HWND::default());
-        let memory_dc = CreateCompatibleDC(screen_dc);
-
-        let bitmap_info = BITMAPINFOHEADER {
-            biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: hud_width,
-            biHeight: -hud_height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = ptr::null_mut();
-        let bitmap = CreateDIBSection(
-            memory_dc,
-            &BITMAPINFO {
-                bmiHeader: bitmap_info,
-                ..Default::default()
-            },
-            DIB_RGB_COLORS,
-            &mut bits,
-            HANDLE::default(),
-            0,
-        )
-        .expect("无法创建 DIBSection");
-        let old_bitmap = SelectObject(memory_dc, bitmap);
+        let surface = renderer.bench_surface(screen_dc, hud_width, hud_height);
+        let memory_dc = surface.memory_dc();
 
         // 初始化全透明
-        ptr::write_bytes(bits, 0, (hud_width * hud_height * 4) as usize);
-        let pixels = slice::from_raw_parts_mut(bits as *mut u32, (hud_width * hud_height) as usize);
+        ptr::write_bytes(surface.bits(), 0, (hud_width * hud_height * 4) as usize);
+        let pixels =
+            slice::from_raw_parts_mut(surface.bits_u32(), (hud_width * hud_height) as usize);
 
-        if state.view_model.hud2_visible {
+        if view_model.hud2_visible {
             // 在 HUD2 内部绘图时，容器相对于自身的坐标应为 (0,0)
             let full_container = get_bench_container_rect(lcu_width, lcu_height);
             let local_container = FloatRect {
@@ -293,7 +275,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
                     height: full_slot_rect.height,
                 };
 
-                if state.view_model.hud2_selected_slot == Some(index) {
+                if view_model.hud2_selected_slot == Some(index) {
                     fill_rect_alpha(
                         pixels,
                         hud_width,
@@ -364,9 +346,6 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &WindowState) {
             ULW_ALPHA,
         );
 
-        SelectObject(memory_dc, old_bitmap);
-        let _ = DeleteObject(bitmap);
-        let _ = DeleteDC(memory_dc);
         ReleaseDC(HWND::default(), screen_dc);
     }
 }
