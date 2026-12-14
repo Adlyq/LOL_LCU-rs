@@ -25,6 +25,7 @@ impl PartialEq for GameIcon {
 /// 上一局势面板中的一行。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LastMatchRow {
+    pub participant_id: i64,
     pub champion: String,
     pub champion_icon: Option<GameIcon>,
     pub player: String,
@@ -275,12 +276,13 @@ pub enum HudRowKind {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ScoreRow {
     pub name: String,
+    pub champion_id: i64,
     pub champion_name: String,
     pub champion_icon: Option<GameIcon>,
-    pub score: f64,
-    pub kda: f64,
-    pub win_rate: f64,
-    pub damage_gold_efficiency: f64,
+    pub score: Option<f64>,
+    pub kda: Option<f64>,
+    pub win_rate: Option<f64>,
+    pub damage_gold_efficiency: Option<f64>,
     pub champion_win_rate: Option<f64>,
     pub champion_tier: Option<i64>,
 }

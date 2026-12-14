@@ -19,11 +19,13 @@ use crate::lcu::api::LcuClient;
 use crate::lcu::dto::MatchData;
 use crate::providers::champion_data::{
     self, ChampionDataMode, ChampionDataService, ChampionDataSnapshot, ChampionDataSource,
-    ChampionStat,
 };
 use crate::providers::static_data::StaticDataService;
 
 const DETAIL_FETCH_LIMIT: usize = 8;
+
+/// 单个玩家的战绩与分析结果。
+type PlayerScoutResult = (String, Option<(Vec<MatchData>, PlayerAnalysis)>);
 
 /// 一次 Scout 的配置快照。
 #[derive(Debug, Clone, Copy)]
@@ -84,111 +86,23 @@ impl ScoutService {
             their_team.len()
         );
 
-        let players: Vec<(String, String)> = my_team
-            .iter()
-            .chain(their_team.iter())
-            .map(|player| (player.puuid.clone(), player.display_name.clone()))
-            .collect();
-
-        let histories = self
-            .fetch_histories(&players, options.history_count, &self.repository, &token)
-            .await;
-        if token.is_cancelled() {
-            return;
-        }
-
-        let analyses = self
-            .analyze_players(&players, &histories, &self.repository, &token)
-            .await;
-        if token.is_cancelled() {
-            return;
-        }
-
-        let champion_snapshot = self.champion_snapshot(&options, game_mode.as_deref()).await;
-        if let Some(snapshot) = &champion_snapshot {
-            let _ = self
-                .event_tx
-                .send(AppEvent::ChampionData(snapshot.clone()))
-                .await;
-        }
-        if token.is_cancelled() {
-            return;
-        }
-
-        let (my_result, their_result) = premade::analyze_teams(
-            &my_team,
-            &their_team,
-            &histories,
-            &analyses,
-            options.threshold,
-        );
         let static_data = self.static_data.get().await;
-        let mut premade_rows = Vec::new();
-        for line in premade::build_premade_lines(&my_result, &their_result, my_side, their_side) {
-            let mut icons = Vec::new();
-            for champion_id in line.champion_ids {
-                if champion_id <= 0 {
-                    continue;
-                }
-                if let Some(icon) = self
-                    .icons
-                    .champion(&self.api, &self.static_data, champion_id)
-                    .await
-                {
-                    icons.push((*icon).clone());
-                }
-            }
-            premade_rows.push(HudRow {
-                text: line.text,
-                kind: HudRowKind::Premade,
-                icons,
-            });
-        }
 
-        let _ = self
-            .event_tx
-            .send(AppEvent::ScoutResult {
-                puuid: "TEAM_PREMADE".to_string(),
-                rows: premade_rows,
-                target: ScoutTarget::Premade,
-            })
-            .await;
+        // 先用占位行显示双方名单，后续按玩家更新。
         for (target, team) in [
             (ScoutTarget::MyTeam, &my_team),
             (ScoutTarget::EnemyTeam, &their_team),
         ] {
             for player in team {
-                if token.is_cancelled() {
-                    return;
-                }
-                let champion = player.champion_id.and_then(|champion_id| {
-                    champion_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.champion(champion_id))
+                let champion_name = player.champion_id.map_or_else(String::new, |champion_id| {
+                    static_data.as_ref().map_or_else(String::new, |data| {
+                        data.champion_name(champion_id).to_owned()
+                    })
                 });
-                let Some(analysis) = analyses.get(&player.puuid) else {
-                    warn!("{} 无有效战绩，跳过评分", player.display_name);
-                    continue;
-                };
-                let champion_name = player.champion_id.map_or_else(String::new, |id| {
-                    static_data
-                        .as_ref()
-                        .map_or_else(String::new, |data| data.champion_name(id).to_owned())
-                });
-                let champion_icon = if let Some(champion_id) = player.champion_id {
-                    self.icons
-                        .champion(&self.api, &self.static_data, champion_id)
-                        .await
-                        .map(|icon| (*icon).clone())
-                } else {
-                    None
-                };
-                let row = score_row(
+                let row = placeholder_row(
                     &player.display_name,
+                    player.champion_id.unwrap_or(0),
                     champion_name,
-                    champion_icon,
-                    analysis,
-                    champion,
                 );
                 let _ = self
                     .event_tx
@@ -199,6 +113,158 @@ impl ScoutService {
                     })
                     .await;
             }
+        }
+        let _ = self
+            .event_tx
+            .send(AppEvent::ScoutResult {
+                puuid: "TEAM_PREMADE".to_string(),
+                rows: vec![HudRow {
+                    text: "组黑分析加载中…".to_owned(),
+                    kind: HudRowKind::Premade,
+                    icons: Vec::new(),
+                }],
+                target: ScoutTarget::Premade,
+            })
+            .await;
+        if token.is_cancelled() {
+            return;
+        }
+
+        // 每个玩家独立拉取战绩、分析并加载图标，完成后立即更新自己的行。
+        let mut join_set: JoinSet<PlayerScoutResult> = JoinSet::new();
+        for (target, team) in [
+            (ScoutTarget::MyTeam, &my_team),
+            (ScoutTarget::EnemyTeam, &their_team),
+        ] {
+            for player in team {
+                if token.is_cancelled() {
+                    break;
+                }
+                let api = self.api.clone();
+                let repository = self.repository.clone();
+                let icons = self.icons.clone();
+                let static_data_service = self.static_data.clone();
+                let event_tx = self.event_tx.clone();
+                let names = static_data.clone();
+                let puuid = player.puuid.clone();
+                let display_name = player.display_name.clone();
+                let champion_id = player.champion_id;
+                let count = options.history_count;
+                let token = token.clone();
+                join_set.spawn(async move {
+                    if token.is_cancelled() {
+                        return (puuid, None);
+                    }
+                    let history = match repository.history(&api, &puuid, count).await {
+                        Ok(games) => games,
+                        Err(error) => {
+                            warn!(
+                                "PUUID={} 战绩拉取失败: {error}",
+                                &puuid[..8.min(puuid.len())]
+                            );
+                            return (puuid, None);
+                        }
+                    };
+                    let hydrated = hydrate_history(&api, &puuid, history, &repository).await;
+                    if token.is_cancelled() {
+                        return (puuid, None);
+                    }
+                    let Some(analysis) = player_analysis::analyze_player(&puuid, &hydrated) else {
+                        return (puuid, None);
+                    };
+                    let champion_name = champion_id.map_or_else(String::new, |champion_id| {
+                        names.as_ref().map_or_else(String::new, |data| {
+                            data.champion_name(champion_id).to_owned()
+                        })
+                    });
+                    let champion_icon = match champion_id {
+                        Some(champion_id) => icons
+                            .champion(&api, &static_data_service, champion_id)
+                            .await
+                            .map(|icon| (*icon).clone()),
+                        None => None,
+                    };
+                    let row = score_row(
+                        &display_name,
+                        champion_id.unwrap_or(0),
+                        champion_name,
+                        champion_icon,
+                        &analysis,
+                    );
+                    let _ = event_tx
+                        .send(AppEvent::ScoutScore {
+                            puuid: puuid.clone(),
+                            row,
+                            target,
+                        })
+                        .await;
+                    (puuid, Some((hydrated, analysis)))
+                });
+            }
+        }
+
+        // 英雄数据与战绩并行获取，到达后由 MainLoop 回填评分行的英雄列。
+        let champion_snapshot = self.champion_snapshot(&options, game_mode.as_deref()).await;
+        if let Some(snapshot) = &champion_snapshot {
+            let _ = self
+                .event_tx
+                .send(AppEvent::ChampionData(snapshot.clone()))
+                .await;
+        }
+
+        let mut histories = HashMap::new();
+        let mut analyses = HashMap::new();
+        while let Some(result) = join_set.join_next().await {
+            if token.is_cancelled() {
+                return;
+            }
+            if let Ok((puuid, Some((games, analysis)))) = result {
+                histories.insert(puuid.clone(), games);
+                analyses.insert(puuid, analysis);
+            }
+        }
+        if token.is_cancelled() {
+            return;
+        }
+        if !analyses.is_empty() {
+            let (my_result, their_result) = premade::analyze_teams(
+                &my_team,
+                &their_team,
+                &histories,
+                &analyses,
+                options.threshold,
+            );
+            let mut premade_rows = Vec::new();
+            for line in premade::build_premade_lines(&my_result, &their_result, my_side, their_side)
+            {
+                let mut icons = Vec::new();
+                for champion_id in line.champion_ids {
+                    if champion_id <= 0 {
+                        continue;
+                    }
+                    if let Some(icon) = self
+                        .icons
+                        .champion(&self.api, &self.static_data, champion_id)
+                        .await
+                    {
+                        icons.push((*icon).clone());
+                    }
+                }
+                premade_rows.push(HudRow {
+                    text: line.text,
+                    kind: HudRowKind::Premade,
+                    icons,
+                });
+            }
+
+            let _ = self
+                .event_tx
+                .send(AppEvent::ScoutResult {
+                    puuid: "TEAM_PREMADE".to_string(),
+                    rows: premade_rows,
+                    target: ScoutTarget::Premade,
+                })
+                .await;
         }
 
         let stats = self.repository.stats();
@@ -223,78 +289,6 @@ impl ScoutService {
         let region = self.api.get_region().await.ok()?;
         let source = champion_data::resolve_source(options.champion_data_source, &region)?;
         self.champion_data.snapshot(mode, source, &region).await
-    }
-
-    async fn fetch_histories(
-        &self,
-        players: &[(String, String)],
-        count: usize,
-        repository: &Arc<MatchRepository>,
-        token: &CancellationToken,
-    ) -> HashMap<String, Vec<MatchData>> {
-        let mut join_set = JoinSet::new();
-        for (puuid, _) in players {
-            if token.is_cancelled() {
-                break;
-            }
-            let api = self.api.clone();
-            let repository = repository.clone();
-            let puuid = puuid.clone();
-            join_set.spawn(async move {
-                let history = repository.history(&api, &puuid, count).await;
-                (puuid, history)
-            });
-        }
-
-        let mut histories = HashMap::new();
-        while let Some(Ok((puuid, history))) = join_set.join_next().await {
-            match history {
-                Ok(games) => {
-                    histories.insert(puuid, games);
-                }
-                Err(error) => {
-                    warn!(
-                        "PUUID={} 战绩拉取失败: {error}",
-                        &puuid[..8.min(puuid.len())]
-                    );
-                }
-            }
-        }
-        histories
-    }
-
-    async fn analyze_players(
-        &self,
-        players: &[(String, String)],
-        histories: &HashMap<String, Vec<MatchData>>,
-        repository: &Arc<MatchRepository>,
-        token: &CancellationToken,
-    ) -> HashMap<String, PlayerAnalysis> {
-        let mut join_set = JoinSet::new();
-        for (puuid, _) in players {
-            if token.is_cancelled() {
-                break;
-            }
-            let Some(games) = histories.get(puuid).cloned() else {
-                continue;
-            };
-            let api = self.api.clone();
-            let repository = repository.clone();
-            let puuid = puuid.clone();
-            join_set.spawn(async move {
-                let hydrated = hydrate_history(&api, &puuid, games, &repository).await;
-                let analysis = player_analysis::analyze_player(&puuid, &hydrated);
-                (puuid, analysis)
-            });
-        }
-
-        let mut analyses = HashMap::new();
-        while let Some(Ok((puuid, analysis))) = join_set.join_next().await {
-            if let Some(analysis) = analysis {
-                analyses.insert(puuid, analysis);
-            }
-        }
-        analyses
     }
 }
 
@@ -334,22 +328,38 @@ fn has_full_team(game: &MatchData, puuid: &str) -> bool {
     game.participants.len() > 1 && game.stats_for(puuid).is_some()
 }
 
+fn placeholder_row(name: &str, champion_id: i64, champion_name: String) -> ScoreRow {
+    ScoreRow {
+        name: name.to_owned(),
+        champion_id,
+        champion_name,
+        champion_icon: None,
+        score: None,
+        kda: None,
+        win_rate: None,
+        damage_gold_efficiency: None,
+        champion_win_rate: None,
+        champion_tier: None,
+    }
+}
+
 fn score_row(
     name: &str,
+    champion_id: i64,
     champion_name: String,
     champion_icon: Option<GameIcon>,
     analysis: &PlayerAnalysis,
-    champion: Option<&ChampionStat>,
 ) -> ScoreRow {
     ScoreRow {
         name: name.to_owned(),
+        champion_id,
         champion_name,
         champion_icon,
-        score: analysis.akari.total,
-        kda: analysis.avg_kda,
-        win_rate: analysis.win_rate,
-        damage_gold_efficiency: analysis.avg_damage_gold_efficiency,
-        champion_win_rate: champion.and_then(|champion| champion.win_rate),
-        champion_tier: champion.and_then(|champion| champion.tier),
+        score: Some(analysis.akari.total),
+        kda: Some(analysis.avg_kda),
+        win_rate: Some(analysis.win_rate),
+        damage_gold_efficiency: Some(analysis.avg_damage_gold_efficiency),
+        champion_win_rate: None,
+        champion_tier: None,
     }
 }

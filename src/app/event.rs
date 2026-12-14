@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::app::last_match::LastMatchData;
 use crate::app::viewmodel::{
-    AugmentRarity, AugmentTable, HudFontRole, HudPalettePreset, HudRow, ScoreRow,
+    AugmentRarity, AugmentTable, GameIcon, HudFontRole, HudPalettePreset, HudRow, ScoreRow,
 };
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
@@ -56,6 +56,13 @@ pub enum AppEvent {
 
     /// 上一局战绩面板与模拟快照。
     LastMatch { data: LastMatchData },
+
+    /// 上一局某个参与者的图标加载完成。
+    LastMatchIcons {
+        participant_id: i64,
+        champion_icon: Option<GameIcon>,
+        items: Vec<GameIcon>,
+    },
 
     /// 当前对局的英雄数据快照。
     ChampionData(Arc<ChampionDataSnapshot>),

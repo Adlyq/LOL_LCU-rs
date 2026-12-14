@@ -2,7 +2,6 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use futures_util::future::join_all;
 
@@ -24,14 +23,21 @@ pub struct LastMatchData {
     pub my_puuid: String,
 }
 
-/// 拉取当前召唤师的最近一局并生成结构化面板。
+/// 单个参与者的图标加载任务。
+#[derive(Debug, Clone)]
+pub struct IconJob {
+    pub participant_id: i64,
+    pub champion_id: Option<i64>,
+    pub item_ids: Vec<i64>,
+}
+
+/// 拉取当前召唤师的最近一局并生成结构化面板（图标另行填充）。
 pub async fn load(
     api: &LcuClient,
     static_data: &StaticDataService,
     repository: &MatchRepository,
-    icons: &IconService,
     history_count: usize,
-) -> Option<LastMatchData> {
+) -> Option<(LastMatchData, Vec<IconJob>)> {
     let summoner = api.get_current_summoner().await.ok()?;
     let puuid = summoner.get("puuid")?.as_str()?.to_owned();
 
@@ -40,46 +46,34 @@ pub async fn load(
     let game = hydrate(api, repository, game, &puuid).await;
     let data = static_data.get().await.unwrap_or_default();
 
-    let mut item_ids: Vec<i64> = game
-        .participants
+    Some(build(&game, &puuid, &data))
+}
+
+/// 按参与者加载英雄头像与装备图标。
+pub async fn load_icons(
+    api: &LcuClient,
+    static_data: &StaticDataService,
+    icons: &IconService,
+    job: &IconJob,
+) -> (Option<GameIcon>, Vec<GameIcon>) {
+    let champion_icon = if let Some(champion_id) = job.champion_id {
+        icons
+            .champion(api, static_data, champion_id)
+            .await
+            .map(|icon| (*icon).clone())
+    } else {
+        None
+    };
+
+    let requests = job
+        .item_ids
         .iter()
-        .flat_map(MatchParticipant::item_ids)
-        .collect();
-    item_ids.sort_unstable();
-    item_ids.dedup();
-
-    let mut icon_map: HashMap<i64, Arc<GameIcon>> = HashMap::new();
-    let icon_requests = item_ids
-        .into_iter()
-        .map(|item_id| async move { (item_id, icons.item(api, static_data, item_id).await) });
-    for (item_id, icon) in join_all(icon_requests).await {
-        if let Some(icon) = icon {
-            icon_map.insert(item_id, icon);
-        }
+        .map(|item_id| async move { icons.item(api, static_data, *item_id).await });
+    let mut items = Vec::new();
+    for icon in join_all(requests).await.into_iter().flatten() {
+        items.push((*icon).clone());
     }
-
-    let mut champion_ids: Vec<i64> = game
-        .participants
-        .iter()
-        .filter_map(|participant| participant.champion_id)
-        .collect();
-    champion_ids.sort_unstable();
-    champion_ids.dedup();
-
-    let mut champion_icons: HashMap<i64, Arc<GameIcon>> = HashMap::new();
-    let champion_requests = champion_ids.into_iter().map(|champion_id| async move {
-        (
-            champion_id,
-            icons.champion(api, static_data, champion_id).await,
-        )
-    });
-    for (champion_id, icon) in join_all(champion_requests).await {
-        if let Some(icon) = icon {
-            champion_icons.insert(champion_id, icon);
-        }
-    }
-
-    Some(build(&game, &puuid, &data, &icon_map, &champion_icons))
+    (champion_icon, items)
 }
 
 async fn hydrate(
@@ -97,13 +91,7 @@ async fn hydrate(
     repository.game(api, game_id).await.unwrap_or(game)
 }
 
-fn build(
-    game: &MatchData,
-    puuid: &str,
-    data: &StaticData,
-    icons: &HashMap<i64, Arc<GameIcon>>,
-    champion_icons: &HashMap<i64, Arc<GameIcon>>,
-) -> LastMatchData {
+fn build(game: &MatchData, puuid: &str, data: &StaticData) -> (LastMatchData, Vec<IconJob>) {
     let me = game.participant_for(puuid);
     let my_team = me.and_then(|participant| participant.team_id);
     let win = me.is_some_and(|participant| participant.stats.win);
@@ -140,11 +128,9 @@ fn build(
                         .map(|summary| player_analysis::single_akari(&summary).total)
                         .unwrap_or(0.0);
                     LastMatchRow {
+                        participant_id: participant.participant_id,
                         champion: champion_name(data, participant.champion_id.unwrap_or(0)),
-                        champion_icon: participant
-                            .champion_id
-                            .and_then(|champion_id| champion_icons.get(&champion_id))
-                            .map(|icon| (**icon).clone()),
+                        champion_icon: None,
                         player: display_name(game.identity_name(participant.participant_id)),
                         kills: participant.stats.kills,
                         deaths: participant.stats.deaths,
@@ -154,12 +140,7 @@ fn build(
                         damage_true: true_damage,
                         damage_taken: participant.stats.total_damage_taken,
                         akari_score,
-                        items: participant
-                            .item_ids()
-                            .iter()
-                            .take(6)
-                            .filter_map(|item_id| icons.get(item_id).map(|icon| (**icon).clone()))
-                            .collect(),
+                        items: Vec::new(),
                     }
                 })
                 .collect();
@@ -221,12 +202,25 @@ fn build(
         their_side,
     };
 
-    LastMatchData {
-        panel: LastMatchPanel { title, teams },
-        snapshot,
-        game_mode: game.game_mode.clone(),
-        my_puuid: puuid.to_owned(),
-    }
+    let icon_jobs = game
+        .participants
+        .iter()
+        .map(|participant| IconJob {
+            participant_id: participant.participant_id,
+            champion_id: participant.champion_id,
+            item_ids: participant.item_ids().into_iter().take(6).collect(),
+        })
+        .collect();
+
+    (
+        LastMatchData {
+            panel: LastMatchPanel { title, teams },
+            snapshot,
+            game_mode: game.game_mode.clone(),
+            my_puuid: puuid.to_owned(),
+        },
+        icon_jobs,
+    )
 }
 
 fn champion_name(data: &StaticData, champion_id: i64) -> String {

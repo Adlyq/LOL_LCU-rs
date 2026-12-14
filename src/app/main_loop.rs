@@ -1,5 +1,6 @@
 //! 核心事件循环：唯一的业务决策与 `RuntimeState` 写入点。
 
+use futures_util::future::join_all;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -23,7 +24,7 @@ use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
 use crate::app::viewmodel::{
-    AugmentRarity, HudFontRole, HudRow, HudRowKind, ScoreRow, ScoreSection, ViewModel,
+    AugmentRarity, GameIcon, HudFontRole, HudRow, HudRowKind, ScoreRow, ScoreSection, ViewModel,
 };
 use crate::app::{augment_panel, handlers, last_match, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
@@ -317,6 +318,13 @@ impl MainLoop {
                 AppEvent::ScoutScore { puuid, row, target } => {
                     self.handle_scout_score(puuid, row, target);
                 }
+                AppEvent::LastMatchIcons {
+                    participant_id,
+                    champion_icon,
+                    items,
+                } => {
+                    self.handle_last_match_icons(participant_id, champion_icon, items);
+                }
                 AppEvent::LastMatch { data } => {
                     #[cfg(debug_assertions)]
                     let panel = {
@@ -347,6 +355,7 @@ impl MainLoop {
                 }
                 AppEvent::ChampionData(snapshot) => {
                     self.champion_snapshot = Some(snapshot);
+                    self.apply_champion_stats();
                     self.rebuild_hud();
                     if self.static_data_cache.is_none() && !self.static_data_loading {
                         self.static_data_loading = true;
@@ -1247,22 +1256,46 @@ impl MainLoop {
             return;
         };
         self.last_match_loaded = true;
+        {
+            let mut view_model = self.view_model_tx.borrow().clone();
+            if view_model.last_match_panel.is_none() && view_model.hud1_lines.is_empty() {
+                view_model.hud1_title = "上一局".to_owned();
+                view_model.hud1_lines = vec![HudRow {
+                    text: "加载中…".to_owned(),
+                    kind: HudRowKind::Info,
+                    icons: Vec::new(),
+                }];
+                self.send_vm(view_model);
+            }
+        }
         let static_data = self.static_data.clone();
         let match_repository = self.match_repository.clone();
         let icon_service = self.icon_service.clone();
         let event_tx = self.event_tx.clone();
         let history_count = self.config.lock().history_count;
         self.tasks.spawn(async move {
-            if let Some(data) = last_match::load(
-                &api,
-                &static_data,
-                &match_repository,
-                &icon_service,
-                history_count,
-            )
-            .await
+            if let Some((data, jobs)) =
+                last_match::load(&api, &static_data, &match_repository, history_count).await
             {
                 let _ = event_tx.send(AppEvent::LastMatch { data }).await;
+                let fetches = jobs.into_iter().map(|job| {
+                    let api = api.clone();
+                    let static_data = static_data.clone();
+                    let icon_service = icon_service.clone();
+                    let event_tx = event_tx.clone();
+                    async move {
+                        let (champion_icon, items) =
+                            last_match::load_icons(&api, &static_data, &icon_service, &job).await;
+                        let _ = event_tx
+                            .send(AppEvent::LastMatchIcons {
+                                participant_id: job.participant_id,
+                                champion_icon,
+                                items,
+                            })
+                            .await;
+                    }
+                });
+                join_all(fetches).await;
             }
         });
     }
@@ -1361,13 +1394,21 @@ impl MainLoop {
         }
     }
 
-    fn handle_scout_score(&mut self, puuid: String, row: ScoreRow, target: ScoutTarget) {
+    fn handle_scout_score(&mut self, puuid: String, mut row: ScoreRow, target: ScoutTarget) {
         let phase = self.view_model_tx.borrow().current_phase.clone();
         if matches!(
             phase.as_str(),
             gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK
         ) {
             return;
+        }
+        if row.champion_id > 0 {
+            if let Some(snapshot) = &self.champion_snapshot {
+                if let Some(stat) = snapshot.champion(row.champion_id) {
+                    row.champion_win_rate = stat.win_rate;
+                    row.champion_tier = stat.tier;
+                }
+            }
         }
         match target {
             ScoutTarget::MyTeam => {
@@ -1379,6 +1420,54 @@ impl MainLoop {
             ScoutTarget::Premade => {}
         }
         self.rebuild_hud();
+    }
+
+    fn apply_champion_stats(&mut self) {
+        let Some(snapshot) = &self.champion_snapshot else {
+            return;
+        };
+        for row in self
+            .my_scores
+            .values_mut()
+            .chain(self.their_scores.values_mut())
+        {
+            if row.champion_id <= 0 {
+                continue;
+            }
+            if let Some(stat) = snapshot.champion(row.champion_id) {
+                row.champion_win_rate = stat.win_rate;
+                row.champion_tier = stat.tier;
+            }
+        }
+    }
+
+    fn handle_last_match_icons(
+        &mut self,
+        participant_id: i64,
+        champion_icon: Option<GameIcon>,
+        items: Vec<GameIcon>,
+    ) {
+        let mut changed = false;
+        let mut view_model = self.view_model_tx.borrow().clone();
+        if let Some(panel) = &mut view_model.last_match_panel {
+            if let Some(row) = panel
+                .teams
+                .iter_mut()
+                .flat_map(|team| team.rows.iter_mut())
+                .find(|row| row.participant_id == participant_id)
+            {
+                row.champion_icon = champion_icon;
+                row.items = items;
+                changed = true;
+            }
+        }
+        if changed {
+            #[cfg(debug_assertions)]
+            if let Some(data) = &mut self.last_match_data {
+                data.panel = view_model.last_match_panel.clone().unwrap_or_default();
+            }
+            self.send_vm(view_model);
+        }
     }
 
     fn rebuild_hud(&mut self) {
@@ -1402,12 +1491,22 @@ impl MainLoop {
         }
         if !self.my_scores.is_empty() {
             let mut rows: Vec<ScoreRow> = self.my_scores.values().cloned().collect();
-            rows.sort_by(|left, right| right.score.total_cmp(&left.score));
+            rows.sort_by(|left, right| {
+                right
+                    .score
+                    .unwrap_or(f64::MIN)
+                    .total_cmp(&left.score.unwrap_or(f64::MIN))
+            });
             sections.push(ScoreSection { enemy: false, rows });
         }
         if !self.their_scores.is_empty() {
             let mut rows: Vec<ScoreRow> = self.their_scores.values().cloned().collect();
-            rows.sort_by(|left, right| right.score.total_cmp(&left.score));
+            rows.sort_by(|left, right| {
+                right
+                    .score
+                    .unwrap_or(f64::MIN)
+                    .total_cmp(&left.score.unwrap_or(f64::MIN))
+            });
             sections.push(ScoreSection { enemy: true, rows });
         }
 
@@ -1501,7 +1600,11 @@ impl MainLoop {
         view_model.augment_panel_visible = true;
         view_model.augment_title = format!("[海克斯] · {}", rarity.label());
         view_model.augment_table = None;
-        view_model.augment_lines.clear();
+        view_model.augment_lines = vec![HudRow {
+            text: "加载中…".to_owned(),
+            kind: HudRowKind::Augment,
+            icons: Vec::new(),
+        }];
         self.send_vm(view_model);
         self.load_augment_panel(rarity);
     }

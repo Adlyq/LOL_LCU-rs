@@ -459,9 +459,12 @@ fn paint_score_sections(
                         pen,
                     );
                 }
+                let score = row
+                    .score
+                    .map_or_else(|| "-".to_owned(), |value| format!("{value:.1}"));
                 draw_cell(
                     hdc,
-                    &format!("{:.1}", row.score),
+                    &score,
                     x + score_x,
                     y,
                     SCORE_W,
@@ -469,9 +472,12 @@ fn paint_score_sections(
                     text_color,
                     pen,
                 );
+                let kda = row
+                    .kda
+                    .map_or_else(|| "-".to_owned(), |value| format!("{value:.1}"));
                 draw_cell(
                     hdc,
-                    &format!("{:.1}", row.kda),
+                    &kda,
                     x + kda_x,
                     y,
                     KDA_W,
@@ -479,9 +485,12 @@ fn paint_score_sections(
                     text_color,
                     pen,
                 );
+                let win_rate = row
+                    .win_rate
+                    .map_or_else(|| "-".to_owned(), |value| format!("{:.0}%", value * 100.0));
                 draw_cell(
                     hdc,
-                    &format!("{:.0}%", row.win_rate * 100.0),
+                    &win_rate,
                     x + win_x,
                     y,
                     WIN_W,
@@ -489,9 +498,12 @@ fn paint_score_sections(
                     text_color,
                     pen,
                 );
+                let damage_efficiency = row
+                    .damage_gold_efficiency
+                    .map_or_else(|| "-".to_owned(), |value| format!("{:.0}%", value * 100.0));
                 draw_cell(
                     hdc,
-                    &format!("{:.0}%", row.damage_gold_efficiency * 100.0),
+                    &damage_efficiency,
                     x + dg_x,
                     y,
                     DG_W,
