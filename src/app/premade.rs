@@ -8,11 +8,13 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
+use crate::app::matches::MatchRepository;
 use crate::lcu::api::{LcuApiError, LcuClient};
 
 // ── 公共类型 ──────────────────────────────────────────────────────
@@ -60,12 +62,14 @@ pub async fn analyze_premade(
     their_team: Vec<(String, String)>,
     threshold: usize,
     history_count: usize,
+    repository: Arc<MatchRepository>,
 ) -> (TeamPremade, TeamPremade) {
     let all_players: Vec<(String, String)> =
         my_team.iter().chain(their_team.iter()).cloned().collect();
 
     // 1. 批量拉取所有玩家的历史战绩（GameID -> Win）
-    let histories = fetch_all_player_game_histories(api, &all_players, history_count).await;
+    let histories =
+        fetch_all_player_game_histories(api, &all_players, history_count, repository).await;
 
     // 2. 分别计算我方和对方的预组队
     let my_result = calc_inferred_premade("我方", &my_team, &histories, threshold);
@@ -81,14 +85,17 @@ async fn fetch_all_player_game_histories(
     api: &LcuClient,
     players: &[(String, String)],
     count: usize,
+    repository: Arc<MatchRepository>,
 ) -> HashMap<String, HashMap<i64, bool>> {
     let mut join_set = JoinSet::new();
 
     for (puuid, _) in players {
         let api_clone = api.clone();
         let puuid_clone = puuid.clone();
+        let repository = repository.clone();
         join_set.spawn(async move {
-            let history = fetch_player_game_id_win_map(&api_clone, &puuid_clone, count).await;
+            let history =
+                fetch_player_game_id_win_map(&api_clone, &puuid_clone, count, &repository).await;
             (puuid_clone, history)
         });
     }
@@ -118,8 +125,9 @@ async fn fetch_player_game_id_win_map(
     api: &LcuClient,
     puuid: &str,
     count: usize,
+    repository: &MatchRepository,
 ) -> Result<HashMap<i64, bool>, LcuApiError> {
-    let raw_response = api.get_match_history(puuid, count).await?;
+    let raw_response = repository.history(api, puuid, count).await?;
 
     // 兼容多种 LCU 响应格式
     let games = raw_response

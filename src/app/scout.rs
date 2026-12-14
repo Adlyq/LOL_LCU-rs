@@ -43,13 +43,22 @@ impl ScoutService {
             their_team.len()
         );
 
+        let matches = MatchRepository::shared();
+
         // 1. 组黑分析
         if token.is_cancelled() {
             return;
         }
 
-        let (my_res, their_res) =
-            premade::analyze_premade(&api, my_team.clone(), their_team.clone(), 2, 20).await;
+        let (my_res, their_res) = premade::analyze_premade(
+            &api,
+            my_team.clone(),
+            their_team.clone(),
+            2,
+            20,
+            matches.clone(),
+        )
+        .await;
         let premade_message =
             premade::format_premade_message(&my_res, &their_res, my_side, their_side);
 
@@ -67,7 +76,6 @@ impl ScoutService {
 
         // 2. Prophet 评分分析
         let mut join_set = JoinSet::new();
-        let matches = MatchRepository::shared();
 
         let teams = [
             (my_team, ScoutTarget::MyTeam),
@@ -113,8 +121,8 @@ impl ScoutService {
         name: &str,
         repository: Arc<MatchRepository>,
     ) -> (String, Option<String>) {
-        // 1. 获取战绩摘要 (最近 8 场)
-        let history = match api.get_match_history(puuid, 8).await {
+        // 1. 获取战绩摘要（缓存 20 场，评分只用最近 8 场）
+        let history = match repository.history(api, puuid, 20).await {
             Ok(v) => v,
             Err(_) => return (format!("-- {} 评分:获取战绩失败", name), None),
         };
@@ -133,12 +141,13 @@ impl ScoutService {
         let Some(matches) = games else {
             return (format!("-- {} 评分:无战绩数据", name), None);
         };
+        let recent_matches = &matches[..matches.len().min(8)];
 
         // 2. 并发获取每场比赛的详细数据 (用于计算伤害占比等)
         let mut detailed_matches = Vec::new();
         let mut join_set = JoinSet::new();
 
-        for m in matches {
+        for m in recent_matches {
             if let Some(game_id) = m.get("gameId").and_then(|v| v.as_i64()) {
                 let api_clone = api.clone();
                 let repository = repository.clone();
@@ -156,7 +165,7 @@ impl ScoutService {
         let analysis_data = if !detailed_matches.is_empty() {
             &detailed_matches
         } else {
-            matches
+            recent_matches
         };
 
         if let Some(rating) = prophet::calculate_player_rating(puuid, analysis_data) {
