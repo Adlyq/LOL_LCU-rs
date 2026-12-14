@@ -222,7 +222,7 @@ pub async fn fetch_champions(
                 &[
                     ("itier", ALL_TIER),
                     ("version_id", patch.as_str()),
-                    ("lane", "all"),
+                    ("lane", "ALL"),
                     ("sort_metric", "1"),
                     ("sort_order", "2"),
                 ],
