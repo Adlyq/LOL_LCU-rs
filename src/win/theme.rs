@@ -43,7 +43,6 @@ pub fn row_color(kind: &HudRowKind, style: &HudStyle) -> COLORREF {
         HudRowKind::Premade | HudRowKind::Info | HudRowKind::LastMatch => color(style.palette.text),
         HudRowKind::ChampionDetail => color(style.palette.accent),
         HudRowKind::Augment => color(style.palette.bench_label),
-        HudRowKind::Score { .. } => color(style.palette.accent),
     }
 }
 

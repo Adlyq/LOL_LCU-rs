@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::app::viewmodel::{HudFontRole, HudPalettePreset, HudRow, LastMatchPanel};
+use crate::app::viewmodel::{HudFontRole, HudPalettePreset, HudRow, LastMatchPanel, ScoreRow};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
 use crate::providers::champion_data::ChampionDataSnapshot;
@@ -37,10 +37,17 @@ pub enum AppEvent {
     /// 定时器到期。
     TimerFired { id: TimerId, generation: u64 },
 
-    /// 战绩分析结果 (Prophet/Premade)。
+    /// 战绩分析结果 (组黑排版文本)。
     ScoutResult {
         puuid: String,
         content: String,
+        target: ScoutTarget,
+    },
+
+    /// 玩家评分结果。
+    ScoutScore {
+        puuid: String,
+        row: ScoreRow,
         target: ScoutTarget,
     },
 

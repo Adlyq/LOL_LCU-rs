@@ -1,7 +1,6 @@
 //! 战绩、组队与评分分析服务。
 
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -14,6 +13,7 @@ use crate::analysis::player::PlayerAnalysis;
 use crate::app::event::{AppEvent, ScoutTarget};
 use crate::app::matches::MatchRepository;
 use crate::app::premade::{self, TeamSnapshot};
+use crate::app::viewmodel::ScoreRow;
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::MatchData;
 use crate::providers::champion_data::{
@@ -139,15 +139,16 @@ impl ScoutService {
                         .as_ref()
                         .and_then(|snapshot| snapshot.champion(champion_id))
                 });
-                let content = match analyses.get(&player.puuid) {
-                    Some(analysis) => score_line(&player.display_name, analysis, champion),
-                    None => format!("-- {} 评分:无有效战绩", player.display_name),
+                let Some(analysis) = analyses.get(&player.puuid) else {
+                    warn!("{} 无有效战绩，跳过评分", player.display_name);
+                    continue;
                 };
+                let row = score_row(&player.display_name, analysis, champion);
                 let _ = self
                     .event_tx
-                    .send(AppEvent::ScoutResult {
+                    .send(AppEvent::ScoutScore {
                         puuid: player.puuid.clone(),
-                        content,
+                        row,
                         target,
                     })
                     .await;
@@ -287,22 +288,15 @@ fn has_full_team(game: &MatchData, puuid: &str) -> bool {
     game.participants.len() > 1 && game.stats_for(puuid).is_some()
 }
 
-fn score_line(name: &str, analysis: &PlayerAnalysis, champion: Option<&ChampionStat>) -> String {
-    let mut content = format!(
-        "{name} {}局 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
-        analysis.count,
-        analysis.akari.total,
-        analysis.avg_kda,
-        analysis.win_rate * 100.0,
-        analysis.avg_damage_gold_efficiency * 100.0
-    );
-    if let Some(champion) = champion {
-        if let Some(win_rate) = champion.win_rate {
-            let _ = write!(content, " 英雄胜率:{:.0}%", win_rate * 100.0);
-        }
-        if let Some(tier) = champion.tier {
-            let _ = write!(content, " T{tier}");
-        }
+fn score_row(name: &str, analysis: &PlayerAnalysis, champion: Option<&ChampionStat>) -> ScoreRow {
+    ScoreRow {
+        name: name.to_owned(),
+        count: analysis.count,
+        score: analysis.akari.total,
+        kda: analysis.avg_kda,
+        win_rate: analysis.win_rate,
+        damage_gold_efficiency: analysis.avg_damage_gold_efficiency,
+        champion_win_rate: champion.and_then(|champion| champion.win_rate),
+        champion_tier: champion.and_then(|champion| champion.tier),
     }
-    content
 }

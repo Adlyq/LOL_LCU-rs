@@ -345,6 +345,8 @@ fn overlay_message_loop(
             // 内容变更检查
             if state.view_model.hud1_lines != new_view_model.hud1_lines
                 || state.view_model.hud1_title != new_view_model.hud1_title
+                || state.view_model.score_sections != new_view_model.score_sections
+                || state.view_model.last_match_panel != new_view_model.last_match_panel
                 || state.view_model.augment_lines != new_view_model.augment_lines
                 || state.view_model.augment_title != new_view_model.augment_title
             {

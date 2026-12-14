@@ -5,8 +5,9 @@ use std::{ptr, slice};
 use tracing::trace;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPath, EndPath, GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    StrokePath, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, HFONT, HPEN, TRANSPARENT,
+    BeginPath, EndPath, GdiFlush, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode,
+    SetTextColor, StrokePath, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, HFONT, HPEN,
+    TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowRect, UpdateLayeredWindow, HTTRANSPARENT, ULW_ALPHA, WM_NCHITTEST,
@@ -14,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::win::overlay::WindowState;
 use crate::win::{theme, winapi};
-use lol_lcu_core::app::viewmodel::{GameIcon, HudRowKind, HudStyle, LastMatchPanel};
+use lol_lcu_core::app::viewmodel::{GameIcon, HudRowKind, HudStyle, LastMatchPanel, ScoreSection};
 
 pub unsafe extern "system" fn hud_wnd_proc(
     hwnd: HWND,
@@ -101,16 +102,24 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         } else {
             for row in &view_model.hud1_lines {
                 let color = theme::row_color(&row.kind, &view_model.hud_style);
-                let font = if matches!(row.kind, HudRowKind::Score { .. }) {
-                    prophet_font
-                } else {
-                    font
-                };
                 let old_font = SelectObject(memory_dc, font);
                 draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
                 SelectObject(memory_dc, old_font);
                 y += view_model.hud_style.line_height;
             }
+        }
+
+        if !view_model.score_sections.is_empty() {
+            y += view_model.hud_style.line_height / 2;
+            paint_score_sections(
+                memory_dc,
+                x,
+                y,
+                &view_model.score_sections,
+                &view_model.hud_style,
+                prophet_font,
+                outline_pen,
+            );
         }
 
         // 海克斯强化面板（右侧）
@@ -218,6 +227,171 @@ unsafe fn draw_optimized_stroked_text(
     }
 }
 
+fn paint_score_sections(
+    hdc: HDC,
+    x: i32,
+    mut y: i32,
+    sections: &[ScoreSection],
+    style: &HudStyle,
+    font: HFONT,
+    pen: HPEN,
+) {
+    const NAME_X: i32 = 0;
+    const COUNT_X: i32 = 190;
+    const SCORE_X: i32 = 235;
+    const KDA_X: i32 = 285;
+    const WIN_X: i32 = 340;
+    const DG_X: i32 = 405;
+    const CHAMPION_X: i32 = 470;
+    const TIER_X: i32 = 565;
+
+    const NAME_W: i32 = 190;
+    const COUNT_W: i32 = 45;
+    const SCORE_W: i32 = 50;
+    const KDA_W: i32 = 55;
+    const WIN_W: i32 = 65;
+    const DG_W: i32 = 65;
+    const CHAMPION_W: i32 = 95;
+    const TIER_W: i32 = 45;
+
+    let row_height = style.line_height;
+    let text_color = theme::row_color(&HudRowKind::LastMatch, style);
+    let my_team_color = theme::row_color(&HudRowKind::MyTeamHeader, style);
+    let enemy_team_color = theme::row_color(&HudRowKind::EnemyTeamHeader, style);
+
+    // SAFETY: hdc 由调用方持有；字体与画笔在调用期间有效。
+    unsafe {
+        let old_font = SelectObject(hdc, font);
+
+        for (column, width, label, align) in [
+            (NAME_X, NAME_W, "玩家", CellAlign::Left),
+            (COUNT_X, COUNT_W, "局", CellAlign::Right),
+            (SCORE_X, SCORE_W, "评分", CellAlign::Right),
+            (KDA_X, KDA_W, "KDA", CellAlign::Right),
+            (WIN_X, WIN_W, "胜率", CellAlign::Right),
+            (DG_X, DG_W, "伤转", CellAlign::Right),
+            (CHAMPION_X, CHAMPION_W, "英雄", CellAlign::Right),
+            (TIER_X, TIER_W, "T", CellAlign::Left),
+        ] {
+            draw_cell(hdc, label, x + column, y, width, align, text_color, pen);
+        }
+        y += row_height;
+
+        for section in sections {
+            let color = if section.enemy {
+                enemy_team_color
+            } else {
+                my_team_color
+            };
+            draw_optimized_stroked_text(
+                hdc,
+                if section.enemy {
+                    "[敌方评分]"
+                } else {
+                    "[我方评分]"
+                },
+                x,
+                y,
+                color,
+                pen,
+            );
+            y += row_height;
+
+            for row in &section.rows {
+                draw_cell(
+                    hdc,
+                    &row.name,
+                    x + NAME_X,
+                    y,
+                    NAME_W,
+                    CellAlign::Left,
+                    text_color,
+                    pen,
+                );
+                draw_cell(
+                    hdc,
+                    &row.count.to_string(),
+                    x + COUNT_X,
+                    y,
+                    COUNT_W,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
+                draw_cell(
+                    hdc,
+                    &format!("{:.1}", row.score),
+                    x + SCORE_X,
+                    y,
+                    SCORE_W,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
+                draw_cell(
+                    hdc,
+                    &format!("{:.1}", row.kda),
+                    x + KDA_X,
+                    y,
+                    KDA_W,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
+                draw_cell(
+                    hdc,
+                    &format!("{:.0}%", row.win_rate * 100.0),
+                    x + WIN_X,
+                    y,
+                    WIN_W,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
+                draw_cell(
+                    hdc,
+                    &format!("{:.0}%", row.damage_gold_efficiency * 100.0),
+                    x + DG_X,
+                    y,
+                    DG_W,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
+                let champion_win_rate = row
+                    .champion_win_rate
+                    .map_or_else(|| "-".to_owned(), |rate| format!("{:.0}%", rate * 100.0));
+                draw_cell(
+                    hdc,
+                    &champion_win_rate,
+                    x + CHAMPION_X,
+                    y,
+                    CHAMPION_W,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
+                let tier = row
+                    .champion_tier
+                    .map_or_else(String::new, |tier| format!("T{tier}"));
+                draw_cell(
+                    hdc,
+                    &tier,
+                    x + TIER_X,
+                    y,
+                    TIER_W,
+                    CellAlign::Left,
+                    text_color,
+                    pen,
+                );
+                y += row_height;
+            }
+        }
+
+        SelectObject(hdc, old_font);
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "绘制表格需要同时传递设备、像素表面、尺寸、原点与样式"
@@ -254,15 +428,15 @@ unsafe fn paint_last_match(
     unsafe {
         let old_font = SelectObject(hdc, font);
 
-        for (column, label) in [
-            (ID_X, "ID"),
-            (CHAMPION_X, "英雄"),
-            (KDA_X, "KDA"),
-            (DAMAGE_X, "伤害"),
-            (TAKEN_X, "承伤"),
-            (ITEMS_X, "装备"),
+        for (column, width, label, align) in [
+            (ID_X, 150, "ID", CellAlign::Left),
+            (CHAMPION_X, 100, "英雄", CellAlign::Left),
+            (KDA_X, 80, "KDA", CellAlign::Right),
+            (DAMAGE_X, BAR_W, "伤害", CellAlign::Left),
+            (TAKEN_X, BAR_W, "承伤", CellAlign::Left),
+            (ITEMS_X, 150, "装备", CellAlign::Left),
         ] {
-            draw_optimized_stroked_text(hdc, label, x + column, y + 2, text_color, pen);
+            draw_cell(hdc, label, x + column, y + 2, width, align, text_color, pen);
         }
         y += row_height;
 
@@ -279,24 +453,37 @@ unsafe fn paint_last_match(
                 if y + row_height > window_height {
                     break;
                 }
-                draw_optimized_stroked_text(
+                draw_cell(
                     hdc,
-                    &truncate(&row.player, 14),
+                    &row.player,
                     x + ID_X,
                     y + 2,
+                    150,
+                    CellAlign::Left,
                     text_color,
                     pen,
                 );
-                draw_optimized_stroked_text(
+                draw_cell(
                     hdc,
-                    &truncate(&row.champion, 5),
+                    &row.champion,
                     x + CHAMPION_X,
                     y + 2,
+                    100,
+                    CellAlign::Left,
                     text_color,
                     pen,
                 );
                 let kda = format!("{:.0}/{:.0}/{:.0}", row.kills, row.deaths, row.assists);
-                draw_optimized_stroked_text(hdc, &kda, x + KDA_X, y + 2, text_color, pen);
+                draw_cell(
+                    hdc,
+                    &kda,
+                    x + KDA_X,
+                    y + 2,
+                    80,
+                    CellAlign::Right,
+                    text_color,
+                    pen,
+                );
 
                 paint_bar(
                     pixels,
@@ -314,11 +501,13 @@ unsafe fn paint_last_match(
                     row.damage / 1000.0,
                     row.damage_share * 100.0
                 );
-                draw_optimized_stroked_text(
+                draw_cell(
                     hdc,
                     &damage_text,
                     x + DAMAGE_X + BAR_W + 6,
                     y + 2,
+                    TAKEN_X - (DAMAGE_X + BAR_W + 6),
+                    CellAlign::Right,
                     text_color,
                     pen,
                 );
@@ -339,11 +528,13 @@ unsafe fn paint_last_match(
                     row.damage_taken / 1000.0,
                     row.damage_taken_share * 100.0
                 );
-                draw_optimized_stroked_text(
+                draw_cell(
                     hdc,
                     &taken_text,
                     x + TAKEN_X + BAR_W + 6,
                     y + 2,
+                    ITEMS_X - (TAKEN_X + BAR_W + 6),
+                    CellAlign::Right,
                     text_color,
                     pen,
                 );
@@ -487,11 +678,69 @@ fn blit_icon(
     }
 }
 
-fn truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+#[derive(Clone, Copy)]
+enum CellAlign {
+    Left,
+    Right,
+}
+
+fn measure_text(hdc: HDC, text: &str) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
+    let wide = winapi::to_wide(text);
+    let slice = &wide[..wide.len() - 1];
+    let mut size = SIZE::default();
+    // SAFETY: hdc 由调用方持有，字体已选入；文本切片在调用期间有效。
+    let ok = unsafe { GetTextExtentPoint32W(hdc, slice, &mut size) };
+    if ok.as_bool() {
+        size.cx
+    } else {
+        0
+    }
+}
+
+fn fit_text(hdc: HDC, text: &str, max_width: i32) -> String {
+    if max_width <= 0 {
+        return String::new();
+    }
+    if measure_text(hdc, text) <= max_width {
         return text.to_owned();
     }
-    let mut result: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    result.push('…');
-    result
+
+    let chars: Vec<char> = text.chars().collect();
+    for len in (0..chars.len()).rev() {
+        let mut candidate: String = chars[..len].iter().collect();
+        candidate.push('…');
+        if measure_text(hdc, &candidate) <= max_width {
+            return candidate;
+        }
+    }
+    String::new()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "单元格绘制需要设备、文本、坐标、列宽、对齐与样式"
+)]
+fn draw_cell(
+    hdc: HDC,
+    text: &str,
+    x: i32,
+    y: i32,
+    width: i32,
+    align: CellAlign,
+    color: COLORREF,
+    pen: HPEN,
+) {
+    let fitted = fit_text(hdc, text, width);
+    let used = measure_text(hdc, &fitted);
+    let draw_x = match align {
+        CellAlign::Left => x,
+        CellAlign::Right => x + width - used,
+    };
+    // SAFETY: hdc 与画笔由调用方持有，字体已选入。
+    unsafe {
+        draw_optimized_stroked_text(hdc, &fitted, draw_x, y, color, pen);
+    }
 }

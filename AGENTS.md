@@ -43,6 +43,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - HUD 字体大小与配色通过托盘右键菜单修改，写入 `%APPDATA%\lol-lcu\config.toml` 的 `hud_style`；UI 线程在 `ViewModel.hud_style` 变化时重建字体并重绘。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。
+- HUD 表格列宽用 `GetTextExtentPoint32W` 实测文本宽度后截断/右对齐，不要按字符数估算宽度。
 
 ## Rust 风格（Google）
 

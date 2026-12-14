@@ -20,17 +20,12 @@ use crate::app::ports::{UiPort, WindowPort};
 use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
-use crate::app::viewmodel::{HudFontRole, HudRow, HudRowKind, ViewModel};
+use crate::app::viewmodel::{HudFontRole, HudRow, HudRowKind, ScoreRow, ScoreSection, ViewModel};
 use crate::app::{augment_panel, handlers, last_match, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::dto::{ChampSelectSession, LcuNotification, ReadyCheckState};
 use crate::providers::champion_data::{ChampionDataService, ChampionDataSnapshot};
 use crate::providers::static_data::{StaticData, StaticDataService};
-
-#[derive(Debug, Clone)]
-struct ScoreLine {
-    content: String,
-}
 
 /// `MainLoop` 的依赖集合，避免构造参数继续膨胀。
 pub struct MainLoopContext {
@@ -79,8 +74,8 @@ pub struct MainLoop {
 
     // 缓存分析结果以便重新排序渲染
     premade_message: String,
-    my_scores: HashMap<String, ScoreLine>,
-    their_scores: HashMap<String, ScoreLine>,
+    my_scores: HashMap<String, ScoreRow>,
+    their_scores: HashMap<String, ScoreRow>,
 
     shutdown: CancellationToken,
     tasks: TaskTracker,
@@ -248,6 +243,7 @@ impl MainLoop {
                     view_model.current_phase = "Disconnected".to_string();
                     view_model.hud1_title = "等待 LCU 连接...".to_string();
                     view_model.hud1_lines.clear();
+                    view_model.score_sections.clear();
                     view_model.last_match_panel = None;
                     view_model.hud2_selected_slot = None;
                     view_model.bench_champion_ids.clear();
@@ -301,6 +297,9 @@ impl MainLoop {
                 } => {
                     self.handle_scout_result(puuid, content, target).await;
                 }
+                AppEvent::ScoutScore { puuid, row, target } => {
+                    self.handle_scout_score(puuid, row, target);
+                }
                 AppEvent::LastMatch { panel } => {
                     let phase = self.view_model_tx.borrow().current_phase.clone();
                     if !matches!(
@@ -314,6 +313,7 @@ impl MainLoop {
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.hud1_title = panel.title.clone();
                     view_model.hud1_lines.clear();
+                    view_model.score_sections.clear();
                     view_model.last_match_panel = Some(panel);
                     self.send_vm(view_model);
                 }
@@ -459,6 +459,7 @@ impl MainLoop {
                 gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK => {
                     if !self.last_match_loaded {
                         view_model.hud1_lines.clear();
+                        view_model.score_sections.clear();
                         view_model.last_match_panel = None;
                     }
                     view_model.hud1_title = "上一局".to_string();
@@ -467,12 +468,14 @@ impl MainLoop {
                 gameflow::NONE => {
                     view_model.hud1_title = "已连接".to_string();
                     view_model.hud1_lines.clear();
+                    view_model.score_sections.clear();
                     view_model.last_match_panel = None;
                     self.last_match_loaded = false;
                 }
                 _ => {
                     view_model.hud1_title = format!("阶段: {phase}");
                     view_model.hud1_lines.clear();
+                    view_model.score_sections.clear();
                     view_model.last_match_panel = None;
                     view_model.hud1_visible = false;
                     self.last_match_loaded = false;
@@ -501,6 +504,7 @@ impl MainLoop {
             self.last_match_loaded = false;
             self.reset_scout_results();
             view_model.hud1_lines.clear();
+            view_model.score_sections.clear();
             view_model.last_match_panel = None;
             view_model.hud1_visible = true;
         }
@@ -726,6 +730,7 @@ impl MainLoop {
                 view_model.premade_champ_select = !is_disabled;
                 if is_disabled {
                     view_model.hud1_lines.clear();
+                    view_model.score_sections.clear();
                 }
                 self.send_vm(view_model);
             }
@@ -1117,7 +1122,21 @@ impl MainLoop {
         }
     }
 
-    async fn handle_scout_result(&mut self, puuid: String, content: String, target: ScoutTarget) {
+    async fn handle_scout_result(&mut self, _puuid: String, content: String, target: ScoutTarget) {
+        let phase = self.view_model_tx.borrow().current_phase.clone();
+        if matches!(
+            phase.as_str(),
+            gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK
+        ) {
+            return;
+        }
+        if target == ScoutTarget::Premade {
+            self.premade_message = content;
+            self.rebuild_hud();
+        }
+    }
+
+    fn handle_scout_score(&mut self, puuid: String, row: ScoreRow, target: ScoutTarget) {
         let phase = self.view_model_tx.borrow().current_phase.clone();
         if matches!(
             phase.as_str(),
@@ -1126,15 +1145,14 @@ impl MainLoop {
             return;
         }
         match target {
-            ScoutTarget::Premade => self.premade_message = content,
             ScoutTarget::MyTeam => {
-                self.my_scores.insert(puuid, ScoreLine { content });
+                self.my_scores.insert(puuid, row);
             }
             ScoutTarget::EnemyTeam => {
-                self.their_scores.insert(puuid, ScoreLine { content });
+                self.their_scores.insert(puuid, row);
             }
+            ScoutTarget::Premade => {}
         }
-
         self.rebuild_hud();
     }
 
@@ -1145,6 +1163,7 @@ impl MainLoop {
             gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK
         );
         let mut rows = Vec::new();
+        let mut sections = Vec::new();
         if let Some(row) = self.selected_champion_row() {
             rows.push(row);
         }
@@ -1166,42 +1185,21 @@ impl MainLoop {
             });
         }
         if !self.my_scores.is_empty() {
-            rows.push(HudRow {
-                text: "[我方评分]".to_string(),
-                kind: HudRowKind::MyTeamHeader,
-            });
-            let mut my_lines: Vec<&ScoreLine> = self.my_scores.values().collect();
-            my_lines.sort_by(|left, right| left.content.cmp(&right.content));
-            for line in my_lines {
-                rows.push(HudRow {
-                    text: line.content.clone(),
-                    kind: HudRowKind::Score { enemy: false },
-                });
-            }
+            let mut rows: Vec<ScoreRow> = self.my_scores.values().cloned().collect();
+            rows.sort_by(|left, right| right.score.total_cmp(&left.score));
+            sections.push(ScoreSection { enemy: false, rows });
         }
         if !self.their_scores.is_empty() {
-            rows.push(HudRow {
-                text: String::new(),
-                kind: HudRowKind::Info,
-            });
-            rows.push(HudRow {
-                text: "[敌方评分]".to_string(),
-                kind: HudRowKind::EnemyTeamHeader,
-            });
-            let mut their_lines: Vec<&ScoreLine> = self.their_scores.values().collect();
-            their_lines.sort_by(|left, right| left.content.cmp(&right.content));
-            for line in their_lines {
-                rows.push(HudRow {
-                    text: line.content.clone(),
-                    kind: HudRowKind::Score { enemy: true },
-                });
-            }
+            let mut rows: Vec<ScoreRow> = self.their_scores.values().cloned().collect();
+            rows.sort_by(|left, right| right.score.total_cmp(&left.score));
+            sections.push(ScoreSection { enemy: true, rows });
         }
 
         let mut view_model = self.view_model_tx.borrow().clone();
         if !is_lobby {
             view_model.hud1_lines = rows;
         }
+        view_model.score_sections = sections;
         view_model.bench_labels = self.bench_labels(&view_model.bench_champion_ids);
         self.send_vm(view_model);
     }

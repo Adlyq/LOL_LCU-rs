@@ -194,8 +194,10 @@ pub struct ViewModel {
     pub hud1_visible: bool,
     /// HUD1 显示的标题 (如 "对局就绪")。
     pub hud1_title: String,
-    /// HUD1 显示的内容行 (如 Prophet 评分)。
+    /// HUD1 显示的内容行 (如组黑/选中英雄)。
     pub hud1_lines: Vec<HudRow>,
+    /// 双方评分表。
+    pub score_sections: Vec<ScoreSection>,
 
     /// 上一局结构化面板；房间/匹配阶段使用。
     pub last_match_panel: Option<LastMatchPanel>,
@@ -257,12 +259,30 @@ pub enum HudRowKind {
     MyTeamHeader,
     /// 敌方评分区标题。
     EnemyTeamHeader,
-    /// 玩家评分行。
-    Score { enemy: bool },
     /// 选中英雄详情。
     ChampionDetail,
     /// 海克斯强化行。
     Augment,
+}
+
+/// 单个玩家的评分数据。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScoreRow {
+    pub name: String,
+    pub count: usize,
+    pub score: f64,
+    pub kda: f64,
+    pub win_rate: f64,
+    pub damage_gold_efficiency: f64,
+    pub champion_win_rate: Option<f64>,
+    pub champion_tier: Option<i64>,
+}
+
+/// 一方玩家的评分区。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScoreSection {
+    pub enemy: bool,
+    pub rows: Vec<ScoreRow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
