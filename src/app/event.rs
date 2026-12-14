@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::app::viewmodel::{HudFontRole, HudPalettePreset, HudRow, LastMatchPanel, ScoreRow};
+use crate::app::viewmodel::{
+    AugmentColumn, HudFontRole, HudPalettePreset, LastMatchPanel, ScoreRow,
+};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
 use crate::providers::champion_data::ChampionDataSnapshot;
@@ -67,7 +69,8 @@ pub enum AppEvent {
     AugmentData {
         champion_id: i64,
         title: String,
-        lines: Vec<HudRow>,
+        columns: Vec<AugmentColumn>,
+        message: Option<String>,
     },
 
     /// 窗口比例/位置更新。

@@ -221,7 +221,9 @@ pub struct ViewModel {
     pub augment_panel_visible: bool,
     /// 海克斯强化面板标题。
     pub augment_title: String,
-    /// 海克斯强化面板内容。
+    /// 海克斯强化面板分列内容。
+    pub augment_columns: Vec<AugmentColumn>,
+    /// 海克斯强化面板状态/占位文本。
     pub augment_lines: Vec<HudRow>,
 
     /// LCU 窗口坐标与缩放 (用于 HUD2 对齐)。
@@ -283,6 +285,13 @@ pub struct ScoreRow {
     pub damage_gold_efficiency: f64,
     pub champion_win_rate: Option<f64>,
     pub champion_tier: Option<i64>,
+}
+
+/// 海克斯强化面板的一列（按稀有度分组）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AugmentColumn {
+    pub rarity: String,
+    pub lines: Vec<String>,
 }
 
 /// 一方玩家的评分区。

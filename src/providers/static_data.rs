@@ -229,7 +229,7 @@ fn rarity_label(rarity: &str) -> &'static str {
     match rarity {
         "kSilver" => "银",
         "kGold" => "金",
-        "kPrismatic" => "棱彩",
+        "kPrismatic" => "彩",
         _ => "",
     }
 }
@@ -242,7 +242,7 @@ mod tests {
     fn maps_rarity_labels() {
         assert_eq!(rarity_label("kSilver"), "银");
         assert_eq!(rarity_label("kGold"), "金");
-        assert_eq!(rarity_label("kPrismatic"), "棱彩");
+        assert_eq!(rarity_label("kPrismatic"), "彩");
         assert_eq!(rarity_label("other"), "");
     }
 }

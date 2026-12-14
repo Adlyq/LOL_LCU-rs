@@ -347,6 +347,7 @@ fn overlay_message_loop(
                 || state.view_model.hud1_title != new_view_model.hud1_title
                 || state.view_model.score_sections != new_view_model.score_sections
                 || state.view_model.last_match_panel != new_view_model.last_match_panel
+                || state.view_model.augment_columns != new_view_model.augment_columns
                 || state.view_model.augment_lines != new_view_model.augment_lines
                 || state.view_model.augment_title != new_view_model.augment_title
             {

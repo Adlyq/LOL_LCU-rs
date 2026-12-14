@@ -53,6 +53,8 @@ pub struct AppConfig {
     pub champion_data_mode: ChampionDataMode,
     /// 英雄数据源。
     pub champion_data_source: ChampionDataSource,
+    /// 海克斯面板每列显示数量（1–30）。
+    pub augment_per_column: usize,
     /// 内存超限自动热重载。
     pub memory_monitor: bool,
     /// 热重载内存阈值（MB，500–4000）。
@@ -77,6 +79,7 @@ impl Default for AppConfig {
             champion_data: true,
             champion_data_mode: ChampionDataMode::Auto,
             champion_data_source: ChampionDataSource::Auto,
+            augment_per_column: 10,
             memory_monitor: true,
             memory_threshold_mb: 1500,
             hud_style: HudStyle::default(),
@@ -169,6 +172,7 @@ impl AppConfig {
         self.premade_threshold = self.premade_threshold.clamp(1, 20);
         self.history_count = self.history_count.clamp(5, 50);
         self.memory_threshold_mb = self.memory_threshold_mb.clamp(500, 4000);
+        self.augment_per_column = self.augment_per_column.clamp(1, 30);
         self.hud_style.title_font_size = self.hud_style.title_font_size.clamp(14, 40);
         self.hud_style.score_font_size = self.hud_style.score_font_size.clamp(12, 36);
         self.hud_style.line_height = self.hud_style.line_height.clamp(16, 48);
@@ -227,6 +231,7 @@ mod tests {
         let mut config = AppConfig {
             auto_accept_delay_secs: 99,
             memory_threshold_mb: 10,
+            augment_per_column: 99,
             premade_threshold: 99,
             history_count: 1,
             hud_style: HudStyle {
@@ -245,6 +250,7 @@ mod tests {
         assert_eq!(config.premade_threshold, 20, "组黑阈值上限为 20 场");
         assert_eq!(config.history_count, 5, "历史场次下限为 5 场");
         assert_eq!(config.memory_threshold_mb, 500, "内存阈值下限为 500 MB");
+        assert_eq!(config.augment_per_column, 30, "海克斯每列上限为 30");
         assert_eq!(config.hud_style.title_font_size, 40, "标题字号上限为 40");
         assert_eq!(config.hud_style.score_font_size, 12, "评分字号下限为 12");
         assert_eq!(config.hud_style.line_height, 48, "行高上限为 48");

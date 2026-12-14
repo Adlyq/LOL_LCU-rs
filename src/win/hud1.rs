@@ -123,9 +123,13 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
             );
         }
 
-        // 海克斯强化面板（右侧）
+        // 海克斯强化面板（右侧，彩/金/银三列）
         if view_model.augment_panel_visible {
-            let panel_width = 360;
+            const COLUMN_WIDTH: i32 = 200;
+            const COLUMN_GAP: i32 = 12;
+
+            let column_count = view_model.augment_columns.len().max(1) as i32;
+            let panel_width = column_count * COLUMN_WIDTH + (column_count - 1) * COLUMN_GAP;
             let panel_x = (window_width - panel_width - 20).max(x);
             let mut panel_y = theme::HUD1_Y;
             if !view_model.augment_title.is_empty() {
@@ -141,19 +145,53 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 SelectObject(memory_dc, old_font);
                 panel_y += view_model.hud_style.title_height();
             }
-            for row in &view_model.augment_lines {
-                let color = theme::row_color(&row.kind, &view_model.hud_style);
+
+            if view_model.augment_columns.is_empty() {
+                for row in &view_model.augment_lines {
+                    let color = theme::row_color(&row.kind, &view_model.hud_style);
+                    let old_font = SelectObject(memory_dc, font);
+                    draw_optimized_stroked_text(
+                        memory_dc,
+                        &row.text,
+                        panel_x,
+                        panel_y,
+                        color,
+                        outline_pen,
+                    );
+                    SelectObject(memory_dc, old_font);
+                    panel_y += view_model.hud_style.line_height;
+                }
+            } else {
+                let text_color = theme::row_color(&HudRowKind::Augment, &view_model.hud_style);
                 let old_font = SelectObject(memory_dc, font);
-                draw_optimized_stroked_text(
-                    memory_dc,
-                    &row.text,
-                    panel_x,
-                    panel_y,
-                    color,
-                    outline_pen,
-                );
+                for (index, column) in view_model.augment_columns.iter().enumerate() {
+                    let column_x = panel_x + index as i32 * (COLUMN_WIDTH + COLUMN_GAP);
+                    draw_cell(
+                        memory_dc,
+                        &column.rarity,
+                        column_x,
+                        panel_y,
+                        COLUMN_WIDTH,
+                        CellAlign::Left,
+                        augment_rarity_color(&column.rarity),
+                        outline_pen,
+                    );
+                    let mut row_y = panel_y + view_model.hud_style.line_height;
+                    for line in &column.lines {
+                        draw_cell(
+                            memory_dc,
+                            line,
+                            column_x,
+                            row_y,
+                            COLUMN_WIDTH,
+                            CellAlign::Left,
+                            text_color,
+                            outline_pen,
+                        );
+                        row_y += view_model.hud_style.line_height;
+                    }
+                }
                 SelectObject(memory_dc, old_font);
-                panel_y += view_model.hud_style.line_height;
             }
         }
 
@@ -787,6 +825,15 @@ fn fit_text(hdc: HDC, text: &str, max_width: i32) -> String {
         }
     }
     String::new()
+}
+
+fn augment_rarity_color(rarity: &str) -> COLORREF {
+    match rarity {
+        "彩" => theme::color([200, 150, 255]),
+        "金" => theme::color([255, 205, 80]),
+        "银" => theme::color([190, 205, 220]),
+        _ => theme::color([200, 200, 200]),
+    }
 }
 
 #[expect(

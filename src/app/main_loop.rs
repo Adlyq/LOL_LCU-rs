@@ -249,6 +249,7 @@ impl MainLoop {
                     view_model.bench_champion_ids.clear();
                     view_model.bench_labels.clear();
                     view_model.augment_panel_visible = false;
+                    view_model.augment_columns.clear();
                     view_model.augment_lines.clear();
                     self.send_vm(view_model);
                 }
@@ -344,7 +345,8 @@ impl MainLoop {
                 AppEvent::AugmentData {
                     champion_id,
                     title,
-                    lines,
+                    columns,
+                    message,
                 } => {
                     if self.current_champion_id != Some(champion_id) {
                         return;
@@ -352,7 +354,13 @@ impl MainLoop {
                     self.augment_loading = false;
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.augment_title = title;
-                    view_model.augment_lines = lines;
+                    view_model.augment_columns = columns;
+                    view_model.augment_lines = message.map_or_else(Vec::new, |message| {
+                        vec![HudRow {
+                            text: message,
+                            kind: HudRowKind::Augment,
+                        }]
+                    });
                     view_model.augment_panel_visible = true;
                     self.send_vm(view_model);
                 }
@@ -537,6 +545,7 @@ impl MainLoop {
 
         if phase != gameflow::IN_PROGRESS {
             view_model.augment_panel_visible = false;
+            view_model.augment_columns.clear();
             view_model.augment_lines.clear();
             view_model.augment_title.clear();
             self.augment_loading = false;
@@ -1219,6 +1228,7 @@ impl MainLoop {
         self.current_champion_id = champion_id;
         self.augment_loading = false;
         let mut view_model = self.view_model_tx.borrow().clone();
+        view_model.augment_columns.clear();
         view_model.augment_lines.clear();
         view_model.augment_title.clear();
         view_model.augment_panel_visible = false;
@@ -1296,10 +1306,14 @@ impl MainLoop {
         let Some(api) = self.api.clone() else {
             return;
         };
-        let source = self.config.lock().champion_data_source;
+        let (source, per_column) = {
+            let config = self.config.lock();
+            (config.champion_data_source, config.augment_per_column)
+        };
         let Some(champion_id) = self.current_champion_id else {
             let mut view_model = self.view_model_tx.borrow().clone();
             view_model.augment_title = "[海克斯]".to_string();
+            view_model.augment_columns.clear();
             view_model.augment_lines = vec![HudRow {
                 text: "未获取到当前英雄".to_string(),
                 kind: HudRowKind::Augment,
@@ -1312,13 +1326,21 @@ impl MainLoop {
         let static_data = self.static_data.clone();
         let event_tx = self.event_tx.clone();
         self.tasks.spawn(async move {
-            let (title, lines) =
-                augment_panel::load(&api, &champion_data, &static_data, champion_id, source).await;
+            let (title, columns, message) = augment_panel::load(
+                &api,
+                &champion_data,
+                &static_data,
+                champion_id,
+                source,
+                per_column,
+            )
+            .await;
             let _ = event_tx
                 .send(AppEvent::AugmentData {
                     champion_id,
                     title,
-                    lines,
+                    columns,
+                    message,
                 })
                 .await;
         });
