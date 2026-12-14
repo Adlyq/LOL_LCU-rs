@@ -16,8 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT, ULW_ALPHA, WM_LBUTTONDOWN, WM_NCHITTEST,
 };
 
-use crate::win::base;
 use crate::win::overlay::WindowState;
+use crate::win::{base, events};
 use lol_lcu_core::app::event::AppEvent;
 
 // 布局常量 (1920x1080 模板)
@@ -106,10 +106,13 @@ pub unsafe extern "system" fn bench_wnd_proc(
                     if let Some(index) = hit_slot(client_x as f64, client_y as f64, state) {
                         let champion_id = state.view_model.bench_champion_ids.get(index).copied();
                         if let Some(champion_id) = champion_id {
-                            let _ = state.event_tx.try_send(AppEvent::BenchClick {
-                                slot: index,
-                                champion_id,
-                            });
+                            events::try_send(
+                                &state.event_tx,
+                                AppEvent::BenchClick {
+                                    slot: index,
+                                    champion_id,
+                                },
+                            );
                         }
                     }
                 }

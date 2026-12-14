@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::win::overlay::WindowState;
-use crate::win::winapi;
+use crate::win::{events, winapi};
 use lol_lcu_core::app::event::{AppEvent, TrayAction};
 
 pub const WM_TRAY_ICON: u32 = WM_USER + 100;
@@ -151,49 +151,46 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
 fn handle_menu_command(state: &WindowState, id: usize) {
     match id {
         ID_FIX_WINDOW => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::FixWindow));
+            events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::FixWindow));
         }
         ID_FIND_LOOT => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::FindForgottenLoot));
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::FindForgottenLoot),
+            );
         }
         ID_PLAY_AGAIN => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::PlayAgain));
+            events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::PlayAgain));
         }
         ID_RELOAD_UX => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::ReloadUx));
+            events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::ReloadUx));
         }
         ID_AUTO_ACCEPT => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::ToggleAutoAccept));
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::ToggleAutoAccept),
+            );
         }
         ID_AUTO_HONOR => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::ToggleAutoHonor));
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::ToggleAutoHonor),
+            );
         }
         ID_PREMADE_CHAMP => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::TogglePremadeChamp));
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::TogglePremadeChamp),
+            );
         }
         ID_MEMORY_MONITOR => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::ToggleMemoryMonitor));
+            events::try_send(
+                &state.event_tx,
+                AppEvent::TrayAction(TrayAction::ToggleMemoryMonitor),
+            );
         }
         ID_QUIT => {
-            let _ = state
-                .event_tx
-                .try_send(AppEvent::TrayAction(TrayAction::Exit));
+            events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::Exit));
         }
         _ => {}
     }

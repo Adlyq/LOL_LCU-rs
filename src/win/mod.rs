@@ -4,6 +4,7 @@
 //! - `overlay`：Overlay 窗口与托盘图标管理（纯 Win32）。
 
 pub mod base;
+pub mod events;
 pub mod hud1;
 pub mod hud2;
 pub mod overlay;

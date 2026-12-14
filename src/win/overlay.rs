@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::win::base::SendHwnd;
-use crate::win::{hud1, hud2, tray, winapi};
+use crate::win::{events, hud1, hud2, tray, winapi};
 use lol_lcu_core::app::event::AppEvent;
 use lol_lcu_core::app::ports::UiPort;
 use lol_lcu_core::app::viewmodel::ViewModel;
@@ -454,7 +454,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let keyboard = *(lparam.0 as *const KBDLLHOOKSTRUCT);
             if keyboard.vkCode == VK_F1.0 as u32 {
                 if let Some(sender) = HOOK_TX.get() {
-                    let _ = sender.try_send(AppEvent::HotKeyF1);
+                    events::try_send(sender, AppEvent::HotKeyF1);
                 }
             }
         }
