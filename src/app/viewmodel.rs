@@ -33,6 +33,7 @@ pub struct ViewModel {
     pub auto_honor_skip: bool,
     pub auto_play_again: bool,
     pub auto_reconnect: bool,
+    pub champion_data: bool,
     pub premade_champ_select: bool,
     pub memory_monitor: bool,
 }

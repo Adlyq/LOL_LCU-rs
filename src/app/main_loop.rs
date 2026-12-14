@@ -14,13 +14,14 @@ use tracing::{debug, info, warn};
 use crate::app::config::SharedConfig;
 use crate::app::event::{AppEvent, ScoutTarget, TimerId, TrayAction};
 use crate::app::ports::{UiPort, WindowPort};
-use crate::app::scout::ScoutService;
+use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
 use crate::app::viewmodel::{HudRow, HudRowKind, ViewModel};
 use crate::app::{handlers, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::dto::{ChampSelectSession, LcuNotification, ReadyCheckState};
+use crate::providers::champion_data::ChampionDataService;
 
 #[derive(Debug, Clone)]
 struct ScoreLine {
@@ -52,6 +53,7 @@ pub struct MainLoop {
     champ_select_active: Arc<AtomicBool>,
     session_tx: watch::Sender<Option<ChampSelectSession>>,
     api: Option<LcuClient>,
+    champion_data: Arc<ChampionDataService>,
 
     // 定时器代次：新调度/取消时递增，过期任务的事件会被忽略
     hide_generation: u64,
@@ -96,6 +98,7 @@ impl MainLoop {
             view_model.auto_honor_skip = config.auto_honor_skip;
             view_model.auto_play_again = config.auto_play_again;
             view_model.auto_reconnect = config.auto_reconnect;
+            view_model.champion_data = config.champion_data;
             view_model.premade_champ_select = config.premade_champ_select;
             view_model.memory_monitor = config.memory_monitor;
             view_model
@@ -113,6 +116,7 @@ impl MainLoop {
             champ_select_active,
             session_tx,
             api: None,
+            champion_data: ChampionDataService::shared(),
             hide_generation: 0,
             accept_generation: 0,
             accept_scheduled: false,
@@ -564,6 +568,18 @@ impl MainLoop {
                 view_model.auto_reconnect = auto_reconnect;
                 self.send_vm(view_model);
             }
+            TrayAction::ToggleChampionData => {
+                let champion_data = {
+                    let mut config = self.config.lock();
+                    config.champion_data = !config.champion_data;
+                    info!("配置更新: 英雄胜率/梯度 -> {}", config.champion_data);
+                    config.save();
+                    config.champion_data
+                };
+                let mut view_model = self.view_model_tx.borrow().clone();
+                view_model.champion_data = champion_data;
+                self.send_vm(view_model);
+            }
             TrayAction::TogglePremadeChamp => {
                 let is_disabled = {
                     let mut config = self.config.lock();
@@ -682,12 +698,17 @@ impl MainLoop {
     }
 
     async fn start_ingame_scout(&mut self) {
-        let (enabled, threshold, history_count) = {
+        let (enabled, options) = {
             let config = self.config.lock();
             (
                 config.premade_ingame,
-                config.premade_threshold,
-                config.history_count,
+                ScoutOptions {
+                    threshold: config.premade_threshold,
+                    history_count: config.history_count,
+                    champion_data_enabled: config.champion_data,
+                    champion_data_mode: config.champion_data_mode,
+                    champion_data_source: config.champion_data_source,
+                },
             )
         };
         if let (Some(api), true) = (&self.api, enabled) {
@@ -699,8 +720,14 @@ impl MainLoop {
 
             let scout_api = api.clone();
             let scout_event_sender = self.event_tx.clone();
+            let champion_data = self.champion_data.clone();
             self.tasks.spawn(async move {
                 if let Ok(session) = scout_api.get_gameflow_session().await {
+                    let game_mode = session
+                        .data()
+                        .queue
+                        .as_ref()
+                        .and_then(|queue| queue.game_mode.clone());
                     let summoner = scout_api.get_current_summoner().await.unwrap_or_default();
                     let my_puuid = summoner
                         .get("puuid")
@@ -718,9 +745,9 @@ impl MainLoop {
                     );
 
                     if !snapshot.my_team.is_empty() {
-                        let scout = ScoutService::new(scout_api, scout_event_sender);
+                        let scout = ScoutService::new(scout_api, scout_event_sender, champion_data);
                         scout
-                            .execute_full_scout(snapshot, threshold, history_count, token)
+                            .execute_full_scout(snapshot, options, game_mode, token)
                             .await;
                     }
                 }
@@ -729,12 +756,17 @@ impl MainLoop {
     }
 
     async fn start_champ_select_scout(&mut self, session: ChampSelectSession) {
-        let (enabled, threshold, history_count) = {
+        let (enabled, options) = {
             let config = self.config.lock();
             (
                 config.premade_champ_select,
-                config.premade_threshold,
-                config.history_count,
+                ScoutOptions {
+                    threshold: config.premade_threshold,
+                    history_count: config.history_count,
+                    champion_data_enabled: config.champion_data,
+                    champion_data_mode: config.champion_data_mode,
+                    champion_data_source: config.champion_data_source,
+                },
             )
         };
         if let (Some(api), true) = (&self.api, enabled) {
@@ -746,15 +778,28 @@ impl MainLoop {
 
             let scout_api = api.clone();
             let scout_event_sender = self.event_tx.clone();
+            let champion_data = self.champion_data.clone();
             self.tasks.spawn(async move {
                 let mut snapshot = premade::extract_teams_from_session(&session);
                 // 选人阶段的敌方数据不在本地客户端，只分析我方。
                 snapshot.their_team.clear();
 
                 if !snapshot.my_team.is_empty() {
-                    let scout = ScoutService::new(scout_api, scout_event_sender);
+                    let game_mode =
+                        scout_api
+                            .get_gameflow_session()
+                            .await
+                            .ok()
+                            .and_then(|gameflow| {
+                                gameflow
+                                    .data()
+                                    .queue
+                                    .as_ref()
+                                    .and_then(|queue| queue.game_mode.clone())
+                            });
+                    let scout = ScoutService::new(scout_api, scout_event_sender, champion_data);
                     scout
-                        .execute_full_scout(snapshot, threshold, history_count, token)
+                        .execute_full_scout(snapshot, options, game_mode, token)
                         .await;
                 }
             });

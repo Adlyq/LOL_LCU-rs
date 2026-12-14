@@ -119,6 +119,16 @@ pub struct GameData {
     pub their_team: Vec<GameflowPlayer>,
     pub participants: Vec<GameflowPlayer>,
     pub local_player: Option<GameflowPlayer>,
+    pub queue: Option<GameQueue>,
+}
+
+/// 当前对局的队列信息。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameQueue {
+    pub id: Option<i64>,
+    pub game_mode: Option<String>,
+    pub r#type: Option<String>,
 }
 
 /// 游戏进行中的玩家。

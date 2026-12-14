@@ -1,6 +1,7 @@
 //! 战绩、组队与评分分析服务。
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -15,25 +16,48 @@ use crate::app::matches::MatchRepository;
 use crate::app::premade::{self, TeamSnapshot};
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::MatchData;
+use crate::providers::champion_data::{
+    self, ChampionDataMode, ChampionDataService, ChampionDataSnapshot, ChampionDataSource,
+    ChampionStat,
+};
 
 const DETAIL_FETCH_LIMIT: usize = 8;
+
+/// 一次 Scout 的配置快照。
+#[derive(Debug, Clone, Copy)]
+pub struct ScoutOptions {
+    pub threshold: usize,
+    pub history_count: usize,
+    pub champion_data_enabled: bool,
+    pub champion_data_mode: ChampionDataMode,
+    pub champion_data_source: ChampionDataSource,
+}
 
 pub struct ScoutService {
     api: LcuClient,
     event_tx: mpsc::Sender<AppEvent>,
+    champion_data: Arc<ChampionDataService>,
 }
 
 impl ScoutService {
-    pub fn new(api: LcuClient, event_tx: mpsc::Sender<AppEvent>) -> Self {
-        Self { api, event_tx }
+    pub fn new(
+        api: LcuClient,
+        event_tx: mpsc::Sender<AppEvent>,
+        champion_data: Arc<ChampionDataService>,
+    ) -> Self {
+        Self {
+            api,
+            event_tx,
+            champion_data,
+        }
     }
 
     /// 执行完整的对局分析：拉取战绩 → 聚合评分 → 推断组黑 → 输出。
     pub async fn execute_full_scout(
         &self,
         snapshot: TeamSnapshot,
-        threshold: usize,
-        history_count: usize,
+        options: ScoutOptions,
+        game_mode: Option<String>,
         token: CancellationToken,
     ) {
         let TeamSnapshot {
@@ -57,7 +81,7 @@ impl ScoutService {
             .collect();
 
         let histories = self
-            .fetch_histories(&players, history_count, &repository, &token)
+            .fetch_histories(&players, options.history_count, &repository, &token)
             .await;
         if token.is_cancelled() {
             return;
@@ -70,8 +94,18 @@ impl ScoutService {
             return;
         }
 
-        let (my_result, their_result) =
-            premade::analyze_teams(&my_team, &their_team, &histories, &analyses, threshold);
+        let champion_snapshot = self.champion_snapshot(&options, game_mode.as_deref()).await;
+        if token.is_cancelled() {
+            return;
+        }
+
+        let (my_result, their_result) = premade::analyze_teams(
+            &my_team,
+            &their_team,
+            &histories,
+            &analyses,
+            options.threshold,
+        );
         let premade_message =
             premade::format_premade_message(&my_result, &their_result, my_side, their_side);
 
@@ -93,8 +127,13 @@ impl ScoutService {
                 if token.is_cancelled() {
                     return;
                 }
+                let champion = player.champion_id.and_then(|champion_id| {
+                    champion_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.champion(champion_id))
+                });
                 let (content, grade) = match analyses.get(&player.puuid) {
-                    Some(analysis) => score_line(&player.display_name, analysis),
+                    Some(analysis) => score_line(&player.display_name, analysis, champion),
                     None => (format!("-- {} 评分:无有效战绩", player.display_name), None),
                 };
                 let _ = self
@@ -117,6 +156,20 @@ impl ScoutService {
             stats.game_hits,
             stats.game_hits + stats.game_misses
         );
+    }
+
+    async fn champion_snapshot(
+        &self,
+        options: &ScoutOptions,
+        game_mode: Option<&str>,
+    ) -> Option<Arc<ChampionDataSnapshot>> {
+        if !options.champion_data_enabled {
+            return None;
+        }
+        let mode = champion_data::resolve_mode(options.champion_data_mode, game_mode)?;
+        let region = self.api.get_region().await.ok()?;
+        let source = champion_data::resolve_source(options.champion_data_source, &region)?;
+        self.champion_data.snapshot(mode, source, &region).await
     }
 
     async fn fetch_histories(
@@ -223,14 +276,26 @@ async fn hydrate_history(
     hydrated
 }
 
-fn score_line(name: &str, analysis: &PlayerAnalysis) -> (String, Option<String>) {
+fn score_line(
+    name: &str,
+    analysis: &PlayerAnalysis,
+    champion: Option<&ChampionStat>,
+) -> (String, Option<String>) {
     let grade = player_analysis::grade_name(analysis.akari.total);
-    let content = format!(
+    let mut content = format!(
         "{grade} {name} 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
         analysis.akari.total,
         analysis.avg_kda,
         analysis.win_rate * 100.0,
         analysis.avg_damage_gold_efficiency * 100.0
     );
+    if let Some(champion) = champion {
+        if let Some(win_rate) = champion.win_rate {
+            let _ = write!(content, " 英雄胜率:{:.0}%", win_rate * 100.0);
+        }
+        if let Some(tier) = champion.tier {
+            let _ = write!(content, " T{tier}");
+        }
+    }
     (content, Some(grade.to_owned()))
 }

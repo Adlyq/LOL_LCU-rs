@@ -27,6 +27,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - 单实例靠 `Global\LOL_LCU_SingleInstance` mutex：已有实例在跑时新进程退出（release 弹 MessageBox，debug 打印一行），排查“双击没反应”先看这个。
 - release 构建是 `windows_subsystem = "windows"`，没有自己的控制台，只能通过 `AttachConsole` 继承启动它的终端；要看日志就跑 debug 构建。
 - 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。
+- 英雄胜率/梯度来自 `src/providers`：国服区服走 QQ101，外服走 OP.GG，按 `gameData.queue.gameMode` 选模式；海克斯大乱斗需配置 `champion_data_mode = "aram_mayhem"`，因为 LCU 不提供可靠的对局模式区分。
 
 ## UI 细节
 

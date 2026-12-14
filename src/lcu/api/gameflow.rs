@@ -48,4 +48,14 @@ impl LcuClient {
         self.post_json("/lol-gameflow/v1/reconnect", None).await?;
         Ok(())
     }
+
+    /// 当前客户端区服（小写，如 `hn1`、`kr`）。
+    pub async fn get_region(&self) -> Result<String, LcuApiError> {
+        let value = self.get_json("/riotclient/region-locale").await?;
+        Ok(value
+            .get("region")
+            .and_then(|region| region.as_str())
+            .unwrap_or_default()
+            .to_lowercase())
+    }
 }

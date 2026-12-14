@@ -37,6 +37,7 @@ pub struct PremadeGroup {
 pub struct PlayerInfo {
     pub puuid: String,
     pub display_name: String,
+    pub champion_id: Option<i64>,
 }
 
 /// 一局对局中双方的阵容快照。
@@ -221,6 +222,7 @@ fn champ_select_player_info(player: &ChampSelectPlayer) -> Option<PlayerInfo> {
     Some(PlayerInfo {
         puuid,
         display_name: name,
+        champion_id: player.champion_id,
     })
 }
 
@@ -252,6 +254,7 @@ fn gameflow_player_info(
     Some(PlayerInfo {
         puuid,
         display_name: label,
+        champion_id: player.champion_id,
     })
 }
 
@@ -312,11 +315,13 @@ pub fn extract_teams_from_gameflow_session(
                     team_one.push(PlayerInfo {
                         puuid: player_id,
                         display_name: champion_name,
+                        champion_id: local_player.champion_id,
                     });
                 } else {
                     team_two.push(PlayerInfo {
                         puuid: player_id,
                         display_name: champion_name,
+                        champion_id: local_player.champion_id,
                     });
                 }
             }
@@ -342,11 +347,13 @@ pub fn extract_teams_from_gameflow_session(
                 team_one.push(PlayerInfo {
                     puuid: player_id,
                     display_name: champion_name,
+                    champion_id: player.champion_id,
                 });
             } else if team_id == 200 {
                 team_two.push(PlayerInfo {
                     puuid: player_id,
                     display_name: champion_name,
+                    champion_id: player.champion_id,
                 });
             }
         }

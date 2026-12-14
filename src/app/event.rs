@@ -84,6 +84,7 @@ pub enum TrayAction {
     ToggleAutoHonor,
     ToggleAutoPlayAgain,
     ToggleAutoReconnect,
+    ToggleChampionData,
     TogglePremadeChamp,
     ToggleMemoryMonitor,
     Exit,

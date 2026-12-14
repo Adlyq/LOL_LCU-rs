@@ -17,3 +17,4 @@ pub mod analysis;
 pub mod app;
 pub mod lcu;
 pub mod logging;
+pub mod providers;

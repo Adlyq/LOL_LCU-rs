@@ -12,8 +12,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use crate::providers::champion_data::{ChampionDataMode, ChampionDataSource};
+
 /// 当前配置结构版本；字段变更时递增并在 `load` 中迁移。
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 /// 可持久化的用户配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +46,12 @@ pub struct AppConfig {
     pub premade_threshold: usize,
     /// 每人拉取的历史战绩场次（5–50）。
     pub history_count: usize,
+    /// 展示英雄胜率/梯度数据。
+    pub champion_data: bool,
+    /// 英雄数据模式。
+    pub champion_data_mode: ChampionDataMode,
+    /// 英雄数据源。
+    pub champion_data_source: ChampionDataSource,
     /// 内存超限自动热重载。
     pub memory_monitor: bool,
     /// 热重载内存阈值（MB，500–4000）。
@@ -63,6 +71,9 @@ impl Default for AppConfig {
             premade_ingame: true,
             premade_threshold: 5,
             history_count: 20,
+            champion_data: true,
+            champion_data_mode: ChampionDataMode::Auto,
+            champion_data_source: ChampionDataSource::Auto,
             memory_monitor: true,
             memory_threshold_mb: 1500,
         }
