@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async_tls_with_config, Connector};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 
 use super::connection::LcuCredentials;
@@ -38,7 +39,10 @@ impl WsHandle {
     }
 }
 
-pub async fn spawn_ws_loop(credentials: &LcuCredentials) -> anyhow::Result<WsHandle> {
+pub async fn spawn_ws_loop(
+    credentials: &LcuCredentials,
+    shutdown: CancellationToken,
+) -> anyhow::Result<WsHandle> {
     use futures_util::sink::SinkExt;
     use futures_util::stream::StreamExt;
 
@@ -88,7 +92,14 @@ pub async fn spawn_ws_loop(credentials: &LcuCredentials) -> anyhow::Result<WsHan
     info!("已成功订阅 LCU OnJsonApiEvent");
 
     let task = tokio::spawn(async move {
-        while let Some(message) = read.next().await {
+        loop {
+            let message = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                message = read.next() => message,
+            };
+            let Some(message) = message else {
+                break;
+            };
             match message {
                 Ok(Message::Text(text)) => {
                     trace!("WS 原始消息: {}", text);

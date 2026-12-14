@@ -40,65 +40,63 @@ impl ScoutService {
             their_team.len()
         );
 
-        tokio::spawn(async move {
-            // 1. 组黑分析
+        // 1. 组黑分析
+        if token.is_cancelled() {
+            return;
+        }
+
+        let (my_res, their_res) =
+            premade::analyze_premade(&api, my_team.clone(), their_team.clone(), 2, 20).await;
+        let premade_message =
+            premade::format_premade_message(&my_res, &their_res, my_side, their_side);
+
+        if token.is_cancelled() {
+            return;
+        }
+        let _ = event_tx
+            .send(AppEvent::ScoutResult {
+                puuid: "TEAM_PREMADE".to_string(),
+                content: premade_message,
+                target: ScoutTarget::Premade,
+            })
+            .await;
+
+        // 2. Prophet 评分分析
+        let mut join_set = JoinSet::new();
+
+        let teams = [
+            (my_team, ScoutTarget::MyTeam),
+            (their_team, ScoutTarget::EnemyTeam),
+        ];
+        for (team, target) in teams {
+            for (puuid, name) in team {
+                let api_clone = api.clone();
+                let token_clone = token.clone();
+                join_set.spawn(async move {
+                    if token_clone.is_cancelled() {
+                        return None;
+                    }
+                    let content = Self::scout_player(&api_clone, &puuid, &name).await;
+                    Some((puuid, content, target))
+                });
+            }
+        }
+
+        while let Some(Ok(res)) = join_set.join_next().await {
             if token.is_cancelled() {
-                return;
+                break;
             }
-
-            let (my_res, their_res) =
-                premade::analyze_premade(&api, my_team.clone(), their_team.clone(), 2, 20).await;
-            let premade_message =
-                premade::format_premade_message(&my_res, &their_res, my_side, their_side);
-
-            if token.is_cancelled() {
-                return;
+            if let Some((puuid, content, target)) = res {
+                let _ = event_tx
+                    .send(AppEvent::ScoutResult {
+                        puuid,
+                        content,
+                        target,
+                    })
+                    .await;
             }
-            let _ = event_tx
-                .send(AppEvent::ScoutResult {
-                    puuid: "TEAM_PREMADE".to_string(),
-                    content: premade_message,
-                    target: ScoutTarget::Premade,
-                })
-                .await;
-
-            // 2. Prophet 评分分析
-            let mut join_set = JoinSet::new();
-
-            let teams = [
-                (my_team, ScoutTarget::MyTeam),
-                (their_team, ScoutTarget::EnemyTeam),
-            ];
-            for (team, target) in teams {
-                for (puuid, name) in team {
-                    let api_clone = api.clone();
-                    let token_clone = token.clone();
-                    join_set.spawn(async move {
-                        if token_clone.is_cancelled() {
-                            return None;
-                        }
-                        let content = Self::scout_player(&api_clone, &puuid, &name).await;
-                        Some((puuid, content, target))
-                    });
-                }
-            }
-
-            while let Some(Ok(res)) = join_set.join_next().await {
-                if token.is_cancelled() {
-                    break;
-                }
-                if let Some((puuid, content, target)) = res {
-                    let _ = event_tx
-                        .send(AppEvent::ScoutResult {
-                            puuid,
-                            content,
-                            target,
-                        })
-                        .await;
-                }
-            }
-            info!("[Scout] 分析任务结束");
-        });
+        }
+        info!("[Scout] 分析任务结束");
     }
 
     async fn scout_player(api: &LcuClient, puuid: &str, name: &str) -> String {

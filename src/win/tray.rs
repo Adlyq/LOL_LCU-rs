@@ -7,7 +7,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, GetSystemMetrics,
@@ -225,5 +225,19 @@ pub unsafe fn add_tray_icon(hwnd: HWND) {
 
         let _ = Shell_NotifyIconW(NIM_ADD, &notify_icon_data);
         info!("系统托盘图标已添加");
+    }
+}
+
+/// 删除系统托盘图标。
+pub unsafe fn remove_tray_icon(hwnd: HWND) {
+    // SAFETY: hwnd 是 UI 线程创建的托盘窗口；NOTIFYICONDATAW 在调用期间有效。
+    unsafe {
+        let notify_icon_data = NOTIFYICONDATAW {
+            cbSize: mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: TRAY_UID,
+            ..Default::default()
+        };
+        let _ = Shell_NotifyIconW(NIM_DELETE, &notify_icon_data);
     }
 }

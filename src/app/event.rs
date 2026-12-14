@@ -18,10 +18,10 @@ pub enum AppEvent {
     TrayAction(TrayAction),
 
     /// 板凳席槽位点击 (HUD2)。
-    BenchClick(usize),
+    BenchClick { slot: usize, champion_id: i64 },
 
     /// 抢英雄任务结束 (自然结束或失败)。
-    SniperFinished(usize),
+    SniperFinished { champion_id: i64 },
 
     /// 全局快捷键 F1。
     HotKeyF1,

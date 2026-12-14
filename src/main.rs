@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
@@ -112,47 +113,80 @@ async fn main() {
     let state = state::new_shared_state();
 
     // ── 初始化核心事件总线 ──────────────────────────────────────────
+    let shutdown = CancellationToken::new();
     let (event_tx, event_rx) = mpsc::channel::<AppEvent>(1024);
     let (view_model_tx, view_model_rx) = watch::channel(ViewModel::default());
 
     // 启动 UI 线程 (传入 view_model_rx 和 event_tx)
-    let overlay_tx = overlay::spawn_overlay_thread(config.clone(), event_tx.clone(), view_model_rx);
+    let mut overlay =
+        overlay::spawn_overlay_thread(config.clone(), event_tx.clone(), view_model_rx);
 
     // 启动主逻辑循环
     let mut main_loop = MainLoop::new(
         event_tx.clone(),
         event_rx,
         view_model_tx,
-        overlay_tx.clone(),
+        overlay.sender.clone(),
         state.clone(),
         config.clone(),
+        shutdown.clone(),
     );
-
-    tokio::spawn(async move {
+    let mut main_loop_task = tokio::spawn(async move {
         main_loop.run().await;
     });
 
     // 启动 Tick 服务
-    {
-        let tick_event_sender = event_tx.clone();
-        tokio::spawn(async move {
-            loop {
-                sleep(Duration::from_secs(1)).await;
-                if tick_event_sender.send(AppEvent::Tick).await.is_err() {
-                    break;
-                }
+    let tick_shutdown = shutdown.clone();
+    let tick_event_sender = event_tx.clone();
+    let tick_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tick_shutdown.cancelled() => break,
+                _ = sleep(Duration::from_secs(1)) => {}
             }
-        });
-    }
+            if tick_event_sender.send(AppEvent::Tick).await.is_err() {
+                break;
+            }
+        }
+    });
 
-    // 主连接监控循环
-    connection_monitor_loop(event_tx).await;
+    // 连接监控与退出信号：任一结束都触发整体关停。
+    let mut connection_task = tokio::spawn(connection_monitor_loop(event_tx, shutdown.clone()));
+    let mut main_loop_done = false;
+    let mut connection_done = false;
+    tokio::select! {
+        _ = shutdown.cancelled() => {}
+        _ = &mut main_loop_task => {
+            main_loop_done = true;
+            shutdown.cancel();
+        }
+        _ = &mut connection_task => {
+            connection_done = true;
+            shutdown.cancel();
+        }
+    }
+    shutdown.cancel();
+
+    if !main_loop_done {
+        let _ = main_loop_task.await;
+    }
+    if !connection_done {
+        let _ = connection_task.await;
+    }
+    let _ = tick_task.await;
+    overlay.shutdown();
 }
 
-async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
+async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>, shutdown: CancellationToken) {
     loop {
+        if shutdown.is_cancelled() {
+            break;
+        }
         debug!("开始探测 LCU 进程...");
-        let credentials = connection::wait_for_credentials().await;
+        let credentials = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            credentials = connection::wait_for_credentials() => credentials,
+        };
         info!(
             "发现 LCU 进程: Port={}, Token=***{}",
             credentials.port,
@@ -163,19 +197,28 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
             Ok(client) => client,
             Err(error) => {
                 error!("构建 HTTP 客户端失败: {error}");
-                sleep(Duration::from_secs(3)).await;
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = sleep(Duration::from_secs(3)) => {}
+                }
                 continue;
             }
         };
 
         let api = LcuClient::new(&credentials, http_client);
-        let ws_handle = match websocket::spawn_ws_loop(&credentials).await {
-            Ok(handle) => handle,
-            Err(error) => {
-                error!("WebSocket 连接失败: {error}");
-                sleep(Duration::from_secs(3)).await;
-                continue;
-            }
+        let ws_handle = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            result = websocket::spawn_ws_loop(&credentials, shutdown.clone()) => match result {
+                Ok(handle) => handle,
+                Err(error) => {
+                    error!("WebSocket 连接失败: {error}");
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = sleep(Duration::from_secs(3)) => {}
+                    }
+                    continue;
+                }
+            },
         };
 
         // 通知 MainLoop LCU 已连接
@@ -185,22 +228,35 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
         // WebSocket 事件转发任务
         let mut ws_receiver = ws_handle.subscribe();
         let websocket_event_sender = event_tx.clone();
-        let ws_task = tokio::spawn(async move {
+        let forward_shutdown = shutdown.clone();
+        let mut ws_task = tokio::spawn(async move {
             debug!("WebSocket 转发任务已启动");
-            while let Ok(event) = ws_receiver.recv().await {
-                if websocket_event_sender
-                    .send(AppEvent::LcuEvent(event))
-                    .await
-                    .is_err()
-                {
-                    break;
+            loop {
+                tokio::select! {
+                    _ = forward_shutdown.cancelled() => break,
+                    event = ws_receiver.recv() => match event {
+                        Ok(event) => {
+                            if websocket_event_sender
+                                .send(AppEvent::LcuEvent(event))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    },
                 }
             }
             debug!("WebSocket 转发任务已退出");
         });
 
         // 初始状态同步
-        if let Ok(phase) = api.get_gameflow_phase().await {
+        let phase = tokio::select! {
+            _ = shutdown.cancelled() => { ws_task.abort(); break; }
+            phase = api.get_gameflow_phase() => phase,
+        };
+        if let Ok(phase) = phase {
             info!("同步初始游戏阶段: {}", phase);
             let _ = event_tx
                 .send(AppEvent::LcuEvent(LcuEvent {
@@ -211,12 +267,21 @@ async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>) {
                 .await;
         }
 
-        // 等待连接断开
-        let _ = ws_task.await;
+        // 等待连接断开或整体退出
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                ws_task.abort();
+                break;
+            }
+            _ = &mut ws_task => {}
+        }
 
         warn!("LCU 连接已断开，准备重连...");
         let _ = event_tx.send(AppEvent::LcuDisconnected).await;
 
-        sleep(Duration::from_secs(3)).await;
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = sleep(Duration::from_secs(3)) => {}
+        }
     }
 }

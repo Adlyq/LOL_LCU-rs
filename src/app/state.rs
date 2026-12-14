@@ -7,6 +7,13 @@ use parking_lot::Mutex;
 /// 全局共享会话状态。
 pub type SharedState = Arc<Mutex<RuntimeState>>;
 
+/// 当前正在执行的抢人选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivePick {
+    pub slot: usize,
+    pub champion_id: i64,
+}
+
 /// 在内存中维护的实时状态。
 #[expect(
     clippy::struct_excessive_bools,
@@ -20,8 +27,8 @@ pub struct RuntimeState {
     /// 游戏内组队分析是否已完成。
     pub premade_ingame_done: bool,
 
-    /// 当前正在尝试抢占的板凳席索引。
-    pub active_pick_slot: Option<usize>,
+    /// 当前正在尝试抢占的板凳席选择。
+    pub active_pick: Option<ActivePick>,
 }
 
 impl RuntimeState {
@@ -30,7 +37,7 @@ impl RuntimeState {
             current_bench_ids: Vec::new(),
             premade_analysis_done: false,
             premade_ingame_done: false,
-            active_pick_slot: None,
+            active_pick: None,
         }
     }
 
@@ -42,7 +49,7 @@ impl RuntimeState {
 
     /// 取消当前的抢人任务。
     pub fn cancel_pick_task(&mut self) {
-        self.active_pick_slot = None;
+        self.active_pick = None;
     }
 }
 

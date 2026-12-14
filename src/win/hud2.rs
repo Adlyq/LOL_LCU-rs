@@ -104,7 +104,13 @@ pub unsafe extern "system" fn bench_wnd_proc(
                     let client_x = (lparam.0 & 0xffff) as i16 as i32;
                     let client_y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                     if let Some(index) = hit_slot(client_x as f64, client_y as f64, state) {
-                        let _ = state.event_tx.try_send(AppEvent::BenchClick(index));
+                        let champion_id = state.view_model.bench_champion_ids.get(index).copied();
+                        if let Some(champion_id) = champion_id {
+                            let _ = state.event_tx.try_send(AppEvent::BenchClick {
+                                slot: index,
+                                champion_id,
+                            });
+                        }
                     }
                 }
                 LRESULT(0)

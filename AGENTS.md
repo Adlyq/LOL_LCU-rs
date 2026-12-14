@@ -23,7 +23,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 ## 运行环境事实
 
 - 凭据来自扫描 `LeagueClient*.exe` 进程命令行里的 `--app-port` 与 `--remoting-auth-token`；认证头固定 `Basic base64("riot:<token>")`；所有请求走 `https://127.0.0.1:<port>` 并忽略自签名证书（`native-tls`）。不要收紧 TLS 校验或换 TLS 后端——会直接连不上。
-- 配置在 `%APPDATA%\lol-lcu\config.json`，`AppConfig` 带 `#[serde(default)]`，加字段可向后兼容。注意 `auto_accept_delay_secs` 和 `opacity` 目前没有任何代码读取：接受倒计时在 `MainLoop` 里写死 2 秒。
+- 配置在 `%APPDATA%\lol-lcu\config.json`，`AppConfig` 带 `#[serde(default)]`，加字段可向后兼容。`auto_accept_delay_secs` 已接入自动接受倒计时（默认 5 秒，上限 15 秒）。
 - 单实例靠 `Global\LOL_LCU_SingleInstance` mutex：已有实例在跑时新进程退出（release 弹 MessageBox，debug 打印一行），排查“双击没反应”先看这个。
 - release 构建是 `windows_subsystem = "windows"`，没有自己的控制台，只能通过 `AttachConsole` 继承启动它的终端；要看日志就跑 debug 构建。
 - 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。

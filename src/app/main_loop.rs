@@ -8,13 +8,14 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::{AppEvent, ScoutTarget, TrayAction};
 use crate::app::scout::ScoutService;
 use crate::app::sniper::SniperService;
-use crate::app::state::RuntimeState;
+use crate::app::state::{ActivePick, RuntimeState};
 use crate::app::viewmodel::ViewModel;
 use crate::app::{handlers, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
@@ -41,6 +42,9 @@ pub struct MainLoop {
     my_scores: HashMap<String, String>,
     their_scores: HashMap<String, String>,
 
+    shutdown: CancellationToken,
+    tasks: TaskTracker,
+
     // 任务取消令牌
     scout_token: Option<CancellationToken>,
     sniper_token: Option<CancellationToken>,
@@ -55,6 +59,7 @@ impl MainLoop {
         overlay_tx: OverlaySender,
         state: Arc<Mutex<RuntimeState>>,
         config: SharedConfig,
+        shutdown: CancellationToken,
     ) -> Self {
         Self {
             event_tx,
@@ -69,6 +74,8 @@ impl MainLoop {
             premade_message: String::new(),
             my_scores: HashMap::new(),
             their_scores: HashMap::new(),
+            shutdown,
+            tasks: TaskTracker::new(),
             scout_token: None,
             sniper_token: None,
             lcu_token: None,
@@ -84,7 +91,14 @@ impl MainLoop {
     pub async fn run(&mut self) {
         info!("主逻辑循环已启动");
 
-        while let Some(event) = self.event_rx.recv().await {
+        loop {
+            let event = tokio::select! {
+                _ = self.shutdown.cancelled() => break,
+                event = self.event_rx.recv() => event,
+            };
+            let Some(event) = event else {
+                break;
+            };
             match event {
                 AppEvent::LcuConnected(api) => {
                     info!("事件处理: LcuConnected");
@@ -105,19 +119,19 @@ impl MainLoop {
                     let memory_api = api.clone();
                     let monitor_config = self.config.clone();
                     let memory_token = lcu_token.clone();
-                    tokio::spawn(async move {
+                    self.tasks.spawn(async move {
                         tasks::memory_monitor_loop(memory_api, monitor_config, memory_token).await;
                     });
 
                     let window_fix_api = api.clone();
                     let window_fix_token = lcu_token.clone();
-                    tokio::spawn(async move {
+                    self.tasks.spawn(async move {
                         tasks::window_fix_loop(window_fix_api, window_fix_token).await;
                     });
 
                     let position_event_sender = self.event_tx.clone();
                     let position_token = lcu_token.clone();
-                    tokio::spawn(async move {
+                    self.tasks.spawn(async move {
                         tasks::window_position_monitor_loop(position_event_sender, position_token)
                             .await;
                     });
@@ -136,11 +150,14 @@ impl MainLoop {
                         token.cancel();
                     }
 
+                    self.state.lock().cancel_pick_task();
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.is_connected = false;
                     view_model.current_phase = "Disconnected".to_string();
                     view_model.hud1_title = "等待 LCU 连接...".to_string();
                     view_model.hud1_lines.clear();
+                    view_model.hud2_selected_slot = None;
+                    view_model.bench_champion_ids.clear();
                     self.send_vm(view_model);
                 }
                 AppEvent::LcuEvent(lcu_event) => {
@@ -149,13 +166,24 @@ impl MainLoop {
                 AppEvent::TrayAction(action) => {
                     self.handle_tray_action(action).await;
                 }
-                AppEvent::BenchClick(index) => {
-                    self.handle_bench_click(index).await;
+                AppEvent::BenchClick { slot, champion_id } => {
+                    self.handle_bench_click(slot, champion_id).await;
                 }
-                AppEvent::SniperFinished(index) => {
-                    let mut state = self.state.lock();
-                    if state.active_pick_slot == Some(index) {
-                        state.active_pick_slot = None;
+                AppEvent::SniperFinished { champion_id } => {
+                    let cleared = {
+                        let mut state = self.state.lock();
+                        let matches_active = state
+                            .active_pick
+                            .is_some_and(|active| active.champion_id == champion_id);
+                        if matches_active {
+                            state.cancel_pick_task();
+                        }
+                        matches_active
+                    };
+                    if cleared {
+                        if let Some(token) = self.sniper_token.take() {
+                            token.cancel();
+                        }
                         let mut view_model = self.view_model_tx.borrow().clone();
                         view_model.hud2_selected_slot = None;
                         self.send_vm(view_model);
@@ -186,10 +214,29 @@ impl MainLoop {
                 }
                 AppEvent::Quit => {
                     info!("收到退出信号，终止主循环");
+                    self.shutdown.cancel();
                     break;
                 }
             }
         }
+
+        self.shutdown_services().await;
+        info!("主逻辑循环已退出");
+    }
+
+    async fn shutdown_services(&mut self) {
+        for token in [
+            self.lcu_token.take(),
+            self.scout_token.take(),
+            self.sniper_token.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            token.cancel();
+        }
+        self.tasks.close();
+        self.tasks.wait().await;
     }
 
     fn reset_scout_results(&mut self) {
@@ -233,6 +280,9 @@ impl MainLoop {
                 debug!("正在取消抢人任务 (离开选人阶段)");
                 token.cancel();
             }
+            self.state.lock().cancel_pick_task();
+            view_model.hud2_selected_slot = None;
+            view_model.bench_champion_ids.clear();
         }
 
         let is_in_game_process = phase == gameflow::CHAMP_SELECT
@@ -286,24 +336,66 @@ impl MainLoop {
     }
 
     async fn handle_ready_check(&mut self, payload: Value) {
-        if let Some(state) = payload.get("state").and_then(|v| v.as_str()) {
-            if state == "InProgress" && self.config.lock().auto_accept_enabled {
-                if self.accept_timer.is_none() {
-                    self.accept_timer = Some(2);
-                }
-            } else {
-                self.accept_timer = None;
+        let Some(state) = payload.get("state").and_then(|v| v.as_str()) else {
+            return;
+        };
+        if state != "InProgress" {
+            self.accept_timer = None;
+            return;
+        }
+        let (auto_accept, delay_secs) = {
+            let config = self.config.lock();
+            (
+                config.auto_accept_enabled,
+                config.auto_accept_delay_secs.min(15) as u32,
+            )
+        };
+        if !auto_accept {
+            self.accept_timer = None;
+            return;
+        }
+        if self.accept_timer.is_some() {
+            return;
+        }
+        if delay_secs == 0 {
+            if let Some(api) = &self.api {
+                let _ = api.accept_ready_check().await;
             }
+        } else {
+            self.accept_timer = Some(delay_secs);
         }
     }
 
     async fn handle_session_updated(&mut self, session: Value) {
         let bench = LcuClient::extract_bench_champion_ids(&session);
-        {
+        let (bench_changed, pick_canceled) = {
             let mut state = self.state.lock();
-            if state.current_bench_ids != bench {
-                state.current_bench_ids = bench;
+            let bench_changed = state.current_bench_ids != bench;
+            if bench_changed {
+                state.current_bench_ids = bench.clone();
             }
+            let pick_canceled = state
+                .active_pick
+                .is_some_and(|active| !bench.contains(&active.champion_id));
+            if pick_canceled {
+                state.cancel_pick_task();
+            }
+            (bench_changed, pick_canceled)
+        };
+        if pick_canceled {
+            if let Some(token) = self.sniper_token.take() {
+                token.cancel();
+            }
+        }
+        if bench_changed || pick_canceled {
+            let mut view_model = self.view_model_tx.borrow().clone();
+            if bench_changed {
+                view_model.bench_champion_ids = bench;
+            }
+            if pick_canceled {
+                view_model.hud2_selected_slot = None;
+            }
+            self.send_vm(view_model);
         }
 
         let should_analyze = {
@@ -388,7 +480,7 @@ impl MainLoop {
             TrayAction::FindForgottenLoot => {
                 if let Some(api) = &self.api {
                     let loot_api = api.clone();
-                    tokio::spawn(async move {
+                    self.tasks.spawn(async move {
                         handlers::handle_find_forgotten_loot(loot_api).await;
                     });
                 }
@@ -396,37 +488,48 @@ impl MainLoop {
         }
     }
 
-    async fn handle_bench_click(&mut self, index: usize) {
-        let (champ_id, already_sniping) = {
+    async fn handle_bench_click(&mut self, slot: usize, champion_id: i64) {
+        let action = {
             let mut state = self.state.lock();
-            if index >= state.current_bench_ids.len() {
+            let Some(current_champion_id) = state.current_bench_ids.get(slot).copied() else {
+                return;
+            };
+            if current_champion_id != champion_id {
                 return;
             }
-            let id = state.current_bench_ids[index];
-            let already = state.active_pick_slot == Some(index);
-            if already {
+            let already_selected = state
+                .active_pick
+                .is_some_and(|active| active.champion_id == champion_id);
+            if already_selected {
                 state.cancel_pick_task();
-                if let Some(token) = self.sniper_token.take() {
-                    token.cancel();
-                }
+                None
             } else {
-                state.active_pick_slot = Some(index);
-                if let Some(token) = self.sniper_token.take() {
-                    token.cancel();
-                }
-                self.sniper_token = Some(CancellationToken::new());
+                state.active_pick = Some(ActivePick { slot, champion_id });
+                Some(CancellationToken::new())
             }
-            (id, already)
         };
 
+        if let Some(token) = self.sniper_token.take() {
+            token.cancel();
+        }
+
         let mut view_model = self.view_model_tx.borrow().clone();
-        if already_sniping {
-            view_model.hud2_selected_slot = None;
-        } else {
-            view_model.hud2_selected_slot = Some(index);
-            if let (Some(api), Some(token)) = (&self.api, &self.sniper_token) {
-                let sniper = SniperService::new(api.clone(), self.event_tx.clone());
-                sniper.start_sniping(champ_id, index, token.clone()).await;
+        match action {
+            None => {
+                view_model.hud2_selected_slot = None;
+            }
+            Some(token) => {
+                if let Some(api) = &self.api {
+                    self.sniper_token = Some(token.clone());
+                    view_model.hud2_selected_slot = Some(slot);
+                    let sniper = SniperService::new(api.clone(), self.event_tx.clone());
+                    self.tasks.spawn(async move {
+                        sniper.run_sniping(champion_id, slot, token).await;
+                    });
+                } else {
+                    self.state.lock().cancel_pick_task();
+                    view_model.hud2_selected_slot = None;
+                }
             }
         }
         self.send_vm(view_model);
@@ -442,7 +545,7 @@ impl MainLoop {
 
             let scout_api = api.clone();
             let scout_event_sender = self.event_tx.clone();
-            tokio::spawn(async move {
+            self.tasks.spawn(async move {
                 if let Ok(session) = scout_api.get_gameflow_session().await {
                     let summoner = scout_api.get_current_summoner().await.unwrap_or_default();
                     let my_puuid = summoner
@@ -479,7 +582,7 @@ impl MainLoop {
 
             let scout_api = api.clone();
             let scout_event_sender = self.event_tx.clone();
-            tokio::spawn(async move {
+            self.tasks.spawn(async move {
                 let mut snapshot = premade::extract_teams_from_session(&session);
                 // 选人阶段的敌方数据不在本地客户端，只分析我方。
                 snapshot.their_team.clear();
@@ -495,7 +598,7 @@ impl MainLoop {
     async fn handle_end_of_game(&mut self) {
         if let (Some(api), true) = (&self.api, self.config.lock().auto_honor_skip) {
             let honor_api = api.clone();
-            tokio::spawn(async move {
+            self.tasks.spawn(async move {
                 sleep(Duration::from_secs(2)).await;
                 let _ = honor_api.skip_honor_vote().await;
             });

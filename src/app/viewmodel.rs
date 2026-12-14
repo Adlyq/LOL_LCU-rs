@@ -17,9 +17,8 @@ pub struct ViewModel {
     pub hud2_visible: bool,
     /// HUD2 当前高亮的槽位索引 (Sniper 任务中)。
     pub hud2_selected_slot: Option<usize>,
-
-    /// 倒计时数字 (可选)。
-    pub countdown_secs: Option<u32>,
+    /// 板凳席英雄 ID，与 HUD2 槽位一一对应。
+    pub bench_champion_ids: Vec<i64>,
 
     /// LCU 窗口坐标与缩放 (用于 HUD2 对齐)。
     pub lcu_rect: LcuRect,

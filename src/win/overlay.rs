@@ -3,7 +3,7 @@
 //! 所有 Win32 窗口都在这里创建并运行消息泵，业务线程只通过
 //! [`OverlaySender::wake_up`] 唤醒本线程重绘。
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc as std_mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,14 +13,16 @@ use tracing::info;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_F1;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DispatchMessageW, GetMessageW, GetSystemMetrics, LoadCursorW,
-    PostMessageW, RegisterClassW, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetSystemMetrics, LoadCursorW, PostMessageW, PostQuitMessage, PostThreadMessageW,
+    RegisterClassW, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
     TranslateMessage, UnhookWindowsHookEx, GWLP_USERDATA, HC_ACTION, HWND_TOPMOST, IDC_ARROW,
     KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::app::config::SharedConfig;
@@ -30,6 +32,7 @@ use crate::win::base::SendHwnd;
 use crate::win::{hud1, hud2, tray, winapi};
 
 pub const WM_VM_UPDATED: u32 = WM_USER + 101;
+pub const WM_VM_SHUTDOWN: u32 = WM_USER + 102;
 
 pub struct WindowState {
     pub view_model: ViewModel,
@@ -41,7 +44,6 @@ pub struct WindowState {
 
 #[derive(Clone)]
 pub struct OverlaySender {
-    pub _tx: mpsc::Sender<AppEvent>,
     pub hud_hwnd: SendHwnd,
 }
 
@@ -53,31 +55,57 @@ impl OverlaySender {
             let _ = PostMessageW(self.hud_hwnd.0, WM_VM_UPDATED, WPARAM(0), LPARAM(0));
         }
     }
+
+    /// 通知 UI 线程退出消息泵。
+    pub fn shutdown(&self) {
+        // SAFETY: 同上，只投递退出消息。
+        unsafe {
+            let _ = PostMessageW(self.hud_hwnd.0, WM_VM_SHUTDOWN, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// UI 线程句柄：持有发送端与线程，退出时可等待清理完成。
+pub struct Overlay {
+    pub sender: OverlaySender,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Overlay {
+    /// 通知 UI 线程退出，并等待其完成托盘/钩子清理。
+    pub fn shutdown(&mut self) {
+        self.sender.shutdown();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 pub fn spawn_overlay_thread(
     config: SharedConfig,
     event_tx: mpsc::Sender<AppEvent>,
     view_model_rx: watch::Receiver<ViewModel>,
-) -> OverlaySender {
+) -> Overlay {
     let (hwnd_tx, hwnd_rx) = std_mpsc::channel();
-    let overlay_event_sender = event_tx.clone();
 
     info!("启动核心 UI 线程...");
-    thread::spawn(move || {
-        let mut view_model_rx = view_model_rx;
-        overlay_message_loop(&config, &overlay_event_sender, &mut view_model_rx, &hwnd_tx);
-    });
+    let thread = thread::Builder::new()
+        .name("overlay-ui".to_owned())
+        .spawn(move || {
+            let mut view_model_rx = view_model_rx;
+            overlay_message_loop(&config, &event_tx, &mut view_model_rx, &hwnd_tx);
+        })
+        .expect("启动 UI 线程失败");
 
     let hud_hwnd = hwnd_rx.recv().expect("无法获取 Overlay HWND");
-    OverlaySender {
-        _tx: event_tx,
-        hud_hwnd,
+    Overlay {
+        sender: OverlaySender { hud_hwnd },
+        thread: Some(thread),
     }
 }
 
-static UI_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOOK_TX: OnceLock<mpsc::Sender<AppEvent>> = OnceLock::new();
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 fn overlay_message_loop(
     config: &SharedConfig,
@@ -186,16 +214,15 @@ fn overlay_message_loop(
         SetWindowLongPtrW(tray_hwnd, GWLP_USERDATA, state as isize);
 
         tray::add_tray_icon(tray_hwnd);
-        UI_HWND.store(hud_hwnd.0 as isize, Ordering::SeqCst);
-
-        let event_tx_hook = event_tx.clone();
-        thread::Builder::new()
-            .name("keyboard-hook".to_owned())
-            .spawn(move || {
-                keyboard_hook_loop(event_tx_hook);
-            })
-            .expect("启动键盘钩子线程失败");
     }
+
+    let event_tx_hook = event_tx.clone();
+    let hook_thread = thread::Builder::new()
+        .name("keyboard-hook".to_owned())
+        .spawn(move || {
+            keyboard_hook_loop(event_tx_hook);
+        })
+        .expect("启动键盘钩子线程失败");
     let _ = hwnd_tx.send(SendHwnd(hud_hwnd));
 
     let mut last_sync = Instant::now();
@@ -203,9 +230,30 @@ fn overlay_message_loop(
     let mut needs_paint_hud = false;
     let mut needs_paint_bench = false;
 
+    let mut shutting_down = false;
     let mut message = MSG::default();
     // SAFETY: GetMessageW 由拥有这些窗口的 UI 线程调用，message 是有效的栈缓冲。
     while unsafe { GetMessageW(&mut message, None, 0, 0).as_bool() } {
+        if message.message == WM_VM_SHUTDOWN {
+            shutting_down = true;
+            // SAFETY: 三个窗口由本线程创建；钩子线程 ID 由其自身写入；清理只操作本进程资源。
+            unsafe {
+                tray::remove_tray_icon(tray_hwnd);
+                let hook_thread_id = HOOK_THREAD_ID.load(Ordering::SeqCst);
+                if hook_thread_id != 0 {
+                    let _ = PostThreadMessageW(hook_thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+                let _ = DestroyWindow(hud_hwnd);
+                let _ = DestroyWindow(bench_hwnd);
+                let _ = DestroyWindow(tray_hwnd);
+                PostQuitMessage(0);
+            }
+            continue;
+        }
+        if shutting_down {
+            continue;
+        }
+
         // SAFETY: 消息来自本线程创建的窗口，Translate/Dispatch 只处理这些消息。
         unsafe {
             let _ = TranslateMessage(&message);
@@ -338,11 +386,18 @@ fn overlay_message_loop(
             tracing::info!("Overlay: HUD2 重绘完成，耗时: {:?}", paint_start.elapsed());
         }
     }
+
+    let _ = hook_thread.join();
+    // SAFETY: 窗口已销毁，USERDATA 不再被引用；state 由本线程创建且只释放一次。
+    unsafe {
+        drop(Box::from_raw(state));
+    }
 }
 
 fn keyboard_hook_loop(event_tx: mpsc::Sender<AppEvent>) {
     // SAFETY: 钩子过程是无捕获函数指针，事件发送器在 OnceLock 中存活到进程结束。
     unsafe {
+        HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
         let hinstance: HINSTANCE = GetModuleHandleW(None).expect("无法获取当前模块句柄").into();
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0)
             .expect("安装键盘钩子失败");

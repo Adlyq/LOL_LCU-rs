@@ -33,8 +33,6 @@ pub struct AppConfig {
     pub memory_monitor: bool,
     /// 热重载内存阈值（MB，500–4000）。
     pub memory_threshold_mb: u64,
-    /// 窗口透明度（30–100%）。
-    pub opacity: u8,
 }
 
 impl Default for AppConfig {
@@ -47,7 +45,6 @@ impl Default for AppConfig {
             premade_ingame: true,
             memory_monitor: true,
             memory_threshold_mb: 1500,
-            opacity: 95,
         }
     }
 }
