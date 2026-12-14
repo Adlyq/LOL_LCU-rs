@@ -31,7 +31,7 @@ pub unsafe extern "system" fn tray_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_TRAY_ICON {
-        let event = (lparam.0 as u32) & 0xFFFF;
+        let event = (lparam.0 as u32) & 0xffff;
         if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
             show_tray_menu(hwnd);
         }

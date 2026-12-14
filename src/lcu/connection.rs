@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use reqwest::{Client, ClientBuilder};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::time::sleep;

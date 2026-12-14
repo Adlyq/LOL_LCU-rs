@@ -3,7 +3,9 @@
 //! 统一行为：仅输出到控制台，不生成日志文件。
 
 use std::path::PathBuf;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::EnvFilter;
 
 /// 初始化 tracing 日志。
 ///

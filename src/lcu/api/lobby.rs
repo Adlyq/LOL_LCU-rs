@@ -1,5 +1,5 @@
+use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::Value;
-use crate::lcu::api::{LcuClient, LcuApiError};
 
 impl LcuClient {
     /// 退出结算界面，返回大厅。

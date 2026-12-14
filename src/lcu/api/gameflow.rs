@@ -1,5 +1,5 @@
+use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::Value;
-use crate::lcu::api::{LcuClient, LcuApiError};
 
 /// 游戏流程阶段字符串常量。
 pub const NONE: &str = "None";

@@ -204,7 +204,7 @@ pub fn patch_dpi_changed_message(hwnd: HWND) {
         // l_param 传一个合法的 RECT 指针（内容不重要）
         let rect = RECT::default();
         let lparam = LPARAM(&rect as *const RECT as isize);
-        const WM_DPICHANGED: u32 = 0x02E0;
+        const WM_DPICHANGED: u32 = 0x02e0;
         let _ = SendMessageW(hwnd, WM_DPICHANGED, wparam, lparam);
     }
 }

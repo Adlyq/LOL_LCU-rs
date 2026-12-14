@@ -74,8 +74,13 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
 
     for game in matches {
         let participants = game.get("participants").and_then(|v| v.as_array())?;
-        let identities = game.get("participantIdentities").and_then(|v| v.as_array())?;
-        let duration = game.get("gameDuration").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let identities = game
+            .get("participantIdentities")
+            .and_then(|v| v.as_array())?;
+        let duration = game
+            .get("gameDuration")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
 
         // 1. 找到自己
         let pid = identities
@@ -106,25 +111,62 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
                 continue;
             }
             let s = p.get("stats")?;
-            max_dmg = max_dmg.max(s.get("totalDamageDealtToChampions").and_then(|v| v.as_f64()).unwrap_or(0.0));
-            max_dmg_taken = max_dmg_taken.max(s.get("totalDamageTaken").and_then(|v| v.as_f64()).unwrap_or(0.0));
+            max_dmg = max_dmg.max(
+                s.get("totalDamageDealtToChampions")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0),
+            );
+            max_dmg_taken = max_dmg_taken.max(
+                s.get("totalDamageTaken")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0),
+            );
             max_gold = max_gold.max(s.get("goldEarned").and_then(|v| v.as_f64()).unwrap_or(0.0));
             team_kills += s.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0);
         }
 
         // 3. 计算单场数据
-        let kills = my_stats.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let deaths = my_stats.get("deaths").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let assists = my_stats.get("assists").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let win = my_stats.get("win").and_then(|v| v.as_bool()).unwrap_or(false);
-        let dmg = my_stats.get("totalDamageDealtToChampions").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let dmg_taken = my_stats.get("totalDamageTaken").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let gold = my_stats.get("goldEarned").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let cs = my_stats.get("totalMinionsKilled").and_then(|v| v.as_f64()).unwrap_or(0.0) 
-                + my_stats.get("neutralMinionsKilled").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let kills = my_stats
+            .get("kills")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let deaths = my_stats
+            .get("deaths")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let assists = my_stats
+            .get("assists")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let win = my_stats
+            .get("win")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let dmg = my_stats
+            .get("totalDamageDealtToChampions")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let dmg_taken = my_stats
+            .get("totalDamageTaken")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let gold = my_stats
+            .get("goldEarned")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let cs = my_stats
+            .get("totalMinionsKilled")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            + my_stats
+                .get("neutralMinionsKilled")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
 
         total_kda += (kills + assists) / deaths.max(1.0);
-        if win { wins += 1.0; }
+        if win {
+            wins += 1.0;
+        }
         total_dmg_share_to_top += dmg / max_dmg.max(1.0);
         total_dmg_taken_share_to_top += dmg_taken / max_dmg_taken.max(1.0);
         total_gold_share_to_top += gold / max_gold.max(1.0);
@@ -134,7 +176,9 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
         valid_count += 1;
     }
 
-    if valid_count == 0 { return None; }
+    if valid_count == 0 {
+        return None;
+    }
 
     let avg_count = valid_count as f64;
     let avg_kda = total_kda / avg_count;
@@ -154,7 +198,13 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
     let gold_score = avg_gold_share * 4.0;
     let participation_score = avg_participation * 4.0;
 
-    let total = kda_score + win_rate_score + dmg_score + dmg_taken_score + cs_score + gold_score + participation_score;
+    let total = kda_score
+        + win_rate_score
+        + dmg_score
+        + dmg_taken_score
+        + cs_score
+        + gold_score
+        + participation_score;
 
     Some(AkariScore {
         kda_score,
@@ -170,7 +220,9 @@ pub fn calculate_akari_score(self_puuid: &str, matches: &[Value]) -> Option<Akar
 
 /// 兼容接口：计算评分。如果输入是详细数据，则使用 AkariScore。
 pub fn calculate_player_rating(puuid: &str, matches: &[Value]) -> Option<PlayerPerformance> {
-    if matches.is_empty() { return None; }
+    if matches.is_empty() {
+        return None;
+    }
 
     // 检查是否包含详细数据 (是否有 participantIdentities 且 participantId 能对应到 puuid)
     let is_detailed = matches[0].get("participantIdentities").is_some();
@@ -181,12 +233,31 @@ pub fn calculate_player_rating(puuid: &str, matches: &[Value]) -> Option<PlayerP
             let mut wins = 0.0;
             for m in matches {
                 let idents = m.get("participantIdentities")?.as_array()?;
-                let pid = idents.iter().find(|id| id.get("player").and_then(|p| p.get("puuid")).and_then(|p| p.as_str()) == Some(puuid))?
-                    .get("participantId")?.as_i64()?;
-                let p = m.get("participants")?.as_array()?.iter().find(|p| p.get("participantId").and_then(|v| v.as_i64()) == Some(pid))?;
+                let pid = idents
+                    .iter()
+                    .find(|id| {
+                        id.get("player")
+                            .and_then(|p| p.get("puuid"))
+                            .and_then(|p| p.as_str())
+                            == Some(puuid)
+                    })?
+                    .get("participantId")?
+                    .as_i64()?;
+                let p = m
+                    .get("participants")?
+                    .as_array()?
+                    .iter()
+                    .find(|p| p.get("participantId").and_then(|v| v.as_i64()) == Some(pid))?;
                 let s = p.get("stats")?;
-                total_kda += (s.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0) + s.get("assists").and_then(|v| v.as_f64()).unwrap_or(0.0)) / s.get("deaths").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
-                if s.get("win").and_then(|v| v.as_bool()).unwrap_or(false) { wins += 1.0; }
+                total_kda += (s.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                    + s.get("assists").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                    / s.get("deaths")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0)
+                        .max(1.0);
+                if s.get("win").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    wins += 1.0;
+                }
             }
 
             return Some(PlayerPerformance {
@@ -216,15 +287,19 @@ pub fn calculate_player_rating(puuid: &str, matches: &[Value]) -> Option<PlayerP
         let assists = stats.get("assists").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
         total_kda += (kills + assists) / deaths.max(1.0);
-        if win { wins += 1.0; }
+        if win {
+            wins += 1.0;
+        }
         valid_count += 1;
     }
 
-    if valid_count == 0 { return None; }
+    if valid_count == 0 {
+        return None;
+    }
 
     let avg_kda = total_kda / valid_count as f64;
     let win_rate = wins / valid_count as f64;
-    
+
     // 降级分计算：仅 KDA + 胜率。KDA 分值大约占总分的 40%
     let kda_score = avg_kda.sqrt() * 1.44;
     let win_rate_score = (win_rate - 0.5) * 4.0;

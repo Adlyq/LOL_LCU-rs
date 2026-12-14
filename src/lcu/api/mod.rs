@@ -1,7 +1,7 @@
 //! LCU HTTP API 封装入口
 //!
 //! 采用模块化设计，将不同领域的 API 拆分到子模块中。
-//! 
+//!
 //! 设计原则：
 //! - 每个方法仅做单一 HTTP 调用 + 结果反序列化；
 //! - 复杂业务逻辑（retry、状态判断）放在 `app` 层；
@@ -11,22 +11,22 @@
 
 use anyhow::Result;
 use reqwest::{Client, Response};
-use serde_json::{Value};
-use thiserror::Error;
-use tracing::{debug};
+use serde_json::Value;
 use std::sync::Arc;
+use thiserror::Error;
 use tokio::sync::Semaphore;
+use tracing::debug;
 
 use super::connection::LcuCredentials;
 
-pub mod gameflow;
-pub mod lobby;
-pub mod summoner;
 pub mod champ_select;
-pub mod match_history;
-pub mod honor;
 pub mod chat;
+pub mod gameflow;
+pub mod honor;
+pub mod lobby;
 pub mod loot;
+pub mod match_history;
+pub mod summoner;
 
 /// LCU API 调用失败时的错误类型。
 #[derive(Debug, Error)]
@@ -79,7 +79,11 @@ impl LcuClient {
         Self::check_status(resp, "GET", endpoint).await
     }
 
-    pub(crate) async fn raw_post(&self, endpoint: &str, body: Option<Value>) -> Result<Response, LcuApiError> {
+    pub(crate) async fn raw_post(
+        &self,
+        endpoint: &str,
+        body: Option<Value>,
+    ) -> Result<Response, LcuApiError> {
         let req = self.client.post(self.url(endpoint));
         let req = match body {
             Some(v) => req.json(&v),
@@ -89,7 +93,11 @@ impl LcuClient {
         Self::check_status(resp, "POST", endpoint).await
     }
 
-    pub(crate) async fn raw_patch(&self, endpoint: &str, body: Value) -> Result<Response, LcuApiError> {
+    pub(crate) async fn raw_patch(
+        &self,
+        endpoint: &str,
+        body: Value,
+    ) -> Result<Response, LcuApiError> {
         let resp = self
             .client
             .patch(self.url(endpoint))
@@ -133,10 +141,14 @@ impl LcuClient {
 
     pub async fn get_json(&self, endpoint: &str) -> Result<Value, LcuApiError> {
         debug!("GET {endpoint}");
-        
+
         // 如果是资产请求，则应用限流 (lol-game-data/assets)
         if endpoint.contains("lol-game-data/assets") {
-            let _permit = self.asset_semaphore.acquire().await.map_err(|e| LcuApiError::Other(e.to_string()))?;
+            let _permit = self
+                .asset_semaphore
+                .acquire()
+                .await
+                .map_err(|e| LcuApiError::Other(e.to_string()))?;
             let resp = self.raw_get(endpoint).await?;
             Self::json_or_null(resp).await
         } else {
@@ -145,7 +157,11 @@ impl LcuClient {
         }
     }
 
-    pub async fn post_json(&self, endpoint: &str, body: Option<Value>) -> Result<Value, LcuApiError> {
+    pub async fn post_json(
+        &self,
+        endpoint: &str,
+        body: Option<Value>,
+    ) -> Result<Value, LcuApiError> {
         debug!("POST {endpoint}");
         let resp = self.raw_post(endpoint, body).await?;
         Self::json_or_null(resp).await

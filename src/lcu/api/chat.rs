@@ -1,6 +1,5 @@
-use serde_json::json;
-use serde_json::Value;
-use crate::lcu::api::{LcuClient, LcuApiError};
+use crate::lcu::api::{LcuApiError, LcuClient};
+use serde_json::{json, Value};
 
 impl LcuClient {
     /// 获取自己的聊天信息（jid / pid 等）。

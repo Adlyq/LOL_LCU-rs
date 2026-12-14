@@ -247,8 +247,7 @@ fn overlay_message_loop(
         }
 
         // 窗口对齐逻辑 (频率限制，但 force_sync 时立即执行)
-        if force_sync || Instant::now().duration_since(last_sync) >= Duration::from_millis(150)
-        {
+        if force_sync || Instant::now().duration_since(last_sync) >= Duration::from_millis(150) {
             last_sync = Instant::now();
             let s = unsafe { &mut *state };
 

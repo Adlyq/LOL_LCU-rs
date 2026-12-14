@@ -1,6 +1,6 @@
+use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use crate::lcu::api::{LcuClient, LcuApiError};
 
 impl LcuClient {
     pub async fn get_champ_select_session(&self) -> Result<Value, LcuApiError> {
@@ -89,9 +89,7 @@ impl LcuClient {
     }
 
     /// 构建英雄 ID -> 名称 的映射表。
-    pub async fn get_champion_id_name_map(
-        &self,
-    ) -> Result<HashMap<i64, String>, LcuApiError> {
+    pub async fn get_champion_id_name_map(&self) -> Result<HashMap<i64, String>, LcuApiError> {
         let champions = self.get_owned_champions_minimal().await?;
         let mut map = HashMap::new();
         for champ in &champions {

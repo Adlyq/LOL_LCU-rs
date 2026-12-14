@@ -1,6 +1,6 @@
+use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::{json, Value};
 use tracing::{debug, warn};
-use crate::lcu::api::{LcuClient, LcuApiError};
 
 impl LcuClient {
     /// 获取单场游戏的详细统计数据。

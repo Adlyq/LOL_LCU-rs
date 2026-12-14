@@ -1,5 +1,5 @@
+use crate::lcu::api::{LcuApiError, LcuClient};
 use serde_json::{json, Value};
-use crate::lcu::api::{LcuClient, LcuApiError};
 
 impl LcuClient {
     pub async fn get_honor_ballot(&self) -> Result<Value, LcuApiError> {

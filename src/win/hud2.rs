@@ -58,8 +58,8 @@ pub unsafe extern "system" fn bench_wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndState;
             if !ptr.is_null() {
                 let state = &*ptr;
-                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
-                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let sx = (lparam.0 & 0xffff) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 let mut wr = RECT::default();
                 if GetWindowRect(hwnd, &mut wr).is_ok() {
                     let px = (sx - wr.left) as f64;
@@ -75,8 +75,8 @@ pub unsafe extern "system" fn bench_wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndState;
             if !ptr.is_null() {
                 let state = &*ptr;
-                let cx = (lparam.0 & 0xFFFF) as i16 as i32;
-                let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let cx = (lparam.0 & 0xffff) as i16 as i32;
+                let cy = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 if let Some(idx) = hit_slot(cx as f64, cy as f64, state) {
                     let _ = state.event_tx.try_send(AppEvent::BenchClick(idx));
                 }

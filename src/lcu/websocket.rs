@@ -4,15 +4,15 @@
 //! - `WsLoop` 持有一个 `tokio::sync::broadcast` channel。
 //! - `spawn_ws_loop()` 在后台任务中读取 WebSocket 消息，过滤后广播 `LcuEvent`。
 
-use futures_util::{sink::SinkExt, stream::StreamExt};
+use futures_util::sink::SinkExt;
+use futures_util::stream::StreamExt;
 use native_tls::TlsConnector;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
-use tokio_tungstenite::{
-    connect_async_tls_with_config, tungstenite::handshake::client::Request,
-    tungstenite::protocol::WebSocketConfig, Connector,
-};
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{connect_async_tls_with_config, Connector};
 use tracing::{debug, error, info, trace, warn};
 
 use super::connection::LcuCredentials;
@@ -52,7 +52,10 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")
-        .header("Sec-WebSocket-Key", tokio_tungstenite::tungstenite::handshake::client::generate_key())
+        .header(
+            "Sec-WebSocket-Key",
+            tokio_tungstenite::tungstenite::handshake::client::generate_key(),
+        )
         .body(())?;
 
     let config = WebSocketConfig {
@@ -69,9 +72,9 @@ pub async fn spawn_ws_loop(creds: &LcuCredentials) -> anyhow::Result<WsHandle> {
     let connector = Connector::NativeTls(tls_connector);
 
     info!("正在连接 LCU WebSocket: wss://127.0.0.1:{}...", creds.port);
-    let (ws_stream, _) = connect_async_tls_with_config(request, Some(config), false, Some(connector)).await?;
+    let (ws_stream, _) =
+        connect_async_tls_with_config(request, Some(config), false, Some(connector)).await?;
     let (mut write, mut read) = ws_stream.split();
-
 
     // 订阅所有事件 (Json RPC [5, "OnJsonApiEvent"])
     write
