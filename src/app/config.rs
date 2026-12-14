@@ -3,13 +3,17 @@
 //! 通过信息面板 UI 修改，各 handler 按需读取。
 //! 配置文件存储在 %APPDATA%\lol-lcu\config.json。
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
+
+/// 当前配置结构版本；字段变更时递增并在 `load` 中迁移。
+pub const CONFIG_VERSION: u32 = 2;
 
 /// 可持久化的用户配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,6 +23,9 @@ use tracing::info;
     reason = "用户配置是独立开关的集合，改成 enum 只会增加无意义的映射"
 )]
 pub struct AppConfig {
+    /// 配置结构版本；缺失时按 0 处理以触发迁移。
+    #[serde(default = "legacy_config_version")]
+    pub version: u32,
     /// 自动接受对局（ReadyCheck）。
     pub auto_accept_enabled: bool,
     /// 自动接受延迟（秒，0–15）。
@@ -38,6 +45,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            version: CONFIG_VERSION,
             auto_accept_enabled: true,
             auto_accept_delay_secs: 5,
             auto_honor_skip: true,
@@ -57,23 +65,52 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        match fs::read_to_string(&path) {
+        let mut config: AppConfig = match fs::read_to_string(&path) {
             Ok(data) => {
                 info!("已加载配置: {}", path.display());
-                serde_json::from_str(&data).unwrap_or_default()
+                serde_json::from_str(&data).unwrap_or_else(|error| {
+                    warn!("配置解析失败，使用默认值: {error}");
+                    AppConfig::default()
+                })
             }
-            Err(_) => Self::default(),
+            Err(error) => {
+                if error.kind() != ErrorKind::NotFound {
+                    warn!("读取配置失败，使用默认值: {error}");
+                }
+                AppConfig::default()
+            }
+        };
+
+        let needs_migration = config.version < CONFIG_VERSION;
+        config.normalize();
+        if needs_migration {
+            config.version = CONFIG_VERSION;
+            config.save();
         }
+        config
     }
 
     pub fn save(&self) {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            if let Err(error) = fs::create_dir_all(parent) {
+                warn!("创建配置目录失败: {error}");
+                return;
+            }
         }
-        if let Ok(data) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(&path, data);
+        match serde_json::to_string_pretty(self) {
+            Ok(data) => {
+                if let Err(error) = fs::write(&path, data) {
+                    warn!("写入配置失败: {error}");
+                }
+            }
+            Err(error) => warn!("序列化配置失败: {error}"),
         }
+    }
+
+    fn normalize(&mut self) {
+        self.auto_accept_delay_secs = self.auto_accept_delay_secs.min(15);
+        self.memory_threshold_mb = self.memory_threshold_mb.clamp(500, 4000);
     }
 }
 
@@ -82,4 +119,38 @@ pub type SharedConfig = Arc<Mutex<AppConfig>>;
 
 pub fn new_shared_config() -> SharedConfig {
     Arc::new(Mutex::new(AppConfig::load()))
+}
+
+fn legacy_config_version() -> u32 {
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppConfig, CONFIG_VERSION};
+
+    #[test]
+    fn default_config_uses_the_current_version() {
+        assert_eq!(AppConfig::default().version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn missing_version_is_treated_as_legacy() {
+        let config: AppConfig = serde_json::from_str("{}").expect("空对象应能反序列化为配置");
+        assert_eq!(config.version, 0, "缺少 version 的旧配置应按 0 处理");
+    }
+
+    #[test]
+    fn normalize_clamps_ranges() {
+        let mut config = AppConfig {
+            auto_accept_delay_secs: 99,
+            memory_threshold_mb: 10,
+            ..AppConfig::default()
+        };
+
+        config.normalize();
+
+        assert_eq!(config.auto_accept_delay_secs, 15, "接受延迟上限为 15 秒");
+        assert_eq!(config.memory_threshold_mb, 500, "内存阈值下限为 500 MB");
+    }
 }
