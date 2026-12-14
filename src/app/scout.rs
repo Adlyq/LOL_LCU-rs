@@ -37,6 +37,7 @@ pub struct ScoutService {
     api: LcuClient,
     event_tx: mpsc::Sender<AppEvent>,
     champion_data: Arc<ChampionDataService>,
+    repository: Arc<MatchRepository>,
 }
 
 impl ScoutService {
@@ -44,11 +45,13 @@ impl ScoutService {
         api: LcuClient,
         event_tx: mpsc::Sender<AppEvent>,
         champion_data: Arc<ChampionDataService>,
+        repository: Arc<MatchRepository>,
     ) -> Self {
         Self {
             api,
             event_tx,
             champion_data,
+            repository,
         }
     }
 
@@ -73,7 +76,6 @@ impl ScoutService {
             their_team.len()
         );
 
-        let repository = MatchRepository::shared();
         let players: Vec<(String, String)> = my_team
             .iter()
             .chain(their_team.iter())
@@ -81,14 +83,14 @@ impl ScoutService {
             .collect();
 
         let histories = self
-            .fetch_histories(&players, options.history_count, &repository, &token)
+            .fetch_histories(&players, options.history_count, &self.repository, &token)
             .await;
         if token.is_cancelled() {
             return;
         }
 
         let analyses = self
-            .analyze_players(&players, &histories, &repository, &token)
+            .analyze_players(&players, &histories, &self.repository, &token)
             .await;
         if token.is_cancelled() {
             return;
@@ -154,7 +156,7 @@ impl ScoutService {
             }
         }
 
-        let stats = repository.stats();
+        let stats = self.repository.stats();
         info!(
             "[Scout] 分析任务结束：战绩命中 {}/{}，对局详情命中 {}/{}",
             stats.history_hits,

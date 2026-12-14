@@ -6,15 +6,18 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::Deserialize;
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
-use super::champion_data::ChampionDataError;
+use super::champion_data::{retry, ChampionDataError};
 
 const BASE_URL: &str =
     "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/zh_cn/v1";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const CACHE_TTL: Duration = Duration::from_secs(3600);
+const RETRY_ATTEMPTS: usize = 3;
+const RETRY_BASE_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Deserialize)]
 struct NamedEntry {
@@ -69,6 +72,7 @@ impl StaticData {
 pub struct StaticDataService {
     client: reqwest::Client,
     cache: Mutex<Option<(Arc<StaticData>, Instant)>>,
+    fetch_lock: AsyncMutex<()>,
 }
 
 impl StaticDataService {
@@ -85,6 +89,7 @@ impl StaticDataService {
         Self {
             client,
             cache: Mutex::new(None),
+            fetch_lock: AsyncMutex::new(()),
         }
     }
 
@@ -92,18 +97,18 @@ impl StaticDataService {
         Arc::new(Self::new())
     }
 
-    /// 读取名称表；首次调用会拉取并缓存。
+    /// 读取名称表；首次调用会拉取并缓存，并发调用共用一次请求。
     pub async fn get(&self) -> Option<Arc<StaticData>> {
-        {
-            let cache = self.cache.lock();
-            if let Some((data, expires_at)) = cache.as_ref() {
-                if *expires_at > Instant::now() {
-                    return Some(data.clone());
-                }
-            }
+        if let Some(data) = self.cached() {
+            return Some(data);
         }
 
-        match self.fetch().await {
+        let _guard = self.fetch_lock.lock().await;
+        if let Some(data) = self.cached() {
+            return Some(data);
+        }
+
+        match retry(|| self.fetch(), RETRY_ATTEMPTS, RETRY_BASE_DELAY).await {
             Ok(data) => {
                 let data = Arc::new(data);
                 *self.cache.lock() = Some((data.clone(), Instant::now() + CACHE_TTL));
@@ -114,6 +119,14 @@ impl StaticDataService {
                 None
             }
         }
+    }
+
+    fn cached(&self) -> Option<Arc<StaticData>> {
+        let cache = self.cache.lock();
+        cache
+            .as_ref()
+            .filter(|(_, expires_at)| *expires_at > Instant::now())
+            .map(|(data, _)| data.clone())
     }
 
     async fn fetch(&self) -> Result<StaticData, ChampionDataError> {

@@ -15,14 +15,18 @@ pub struct LastMatchView {
 }
 
 /// 拉取当前召唤师的最近一局并生成面板。
-pub async fn load(api: &LcuClient, static_data: &StaticDataService) -> Option<LastMatchView> {
+pub async fn load(
+    api: &LcuClient,
+    static_data: &StaticDataService,
+    repository: &MatchRepository,
+    history_count: usize,
+) -> Option<LastMatchView> {
     let summoner = api.get_current_summoner().await.ok()?;
     let puuid = summoner.get("puuid")?.as_str()?.to_owned();
 
-    let repository = MatchRepository::shared();
-    let mut games = repository.history(api, &puuid, 1).await.ok()?;
-    let game = games.pop()?;
-    let game = hydrate(api, &repository, game, &puuid).await;
+    let games = repository.history(api, &puuid, history_count).await.ok()?;
+    let game = games.into_iter().next()?;
+    let game = hydrate(api, repository, game, &puuid).await;
     let data = static_data.get().await.unwrap_or_default();
 
     Some(build(&game, &puuid, &data))

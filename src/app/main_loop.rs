@@ -14,6 +14,7 @@ use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
 use crate::app::event::{AppEvent, ScoutTarget, TimerId, TrayAction};
+use crate::app::matches::MatchRepository;
 use crate::app::ports::{UiPort, WindowPort};
 use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
@@ -61,6 +62,7 @@ pub struct MainLoop {
     api: Option<LcuClient>,
     champion_data: Arc<ChampionDataService>,
     static_data: Arc<StaticDataService>,
+    match_repository: Arc<MatchRepository>,
     static_data_cache: Option<Arc<StaticData>>,
     static_data_loading: bool,
     champion_snapshot: Option<Arc<ChampionDataSnapshot>>,
@@ -131,6 +133,7 @@ impl MainLoop {
             api: None,
             champion_data: ChampionDataService::shared(),
             static_data: StaticDataService::shared(),
+            match_repository: MatchRepository::shared(),
             static_data_cache: None,
             static_data_loading: false,
             champion_snapshot: None,
@@ -219,6 +222,7 @@ impl MainLoop {
                     warn!("事件处理: LcuDisconnected, 执行清理");
                     self.api = None;
                     self.last_match_loaded = false;
+                    self.match_repository.invalidate_all();
                     self.champion_snapshot = None;
                     self.current_champion_id = None;
                     self.augment_loading = false;
@@ -506,6 +510,10 @@ impl MainLoop {
             view_model.hud1_visible = phase == gameflow::GAME_START;
         } else if phase == gameflow::PRE_END_OF_GAME || phase == gameflow::END_OF_GAME {
             self.handle_end_of_game().await;
+        }
+
+        if phase == gameflow::END_OF_GAME {
+            self.match_repository.invalidate_all();
         }
 
         if phase != gameflow::IN_PROGRESS {
@@ -869,6 +877,7 @@ impl MainLoop {
             let scout_api = api.clone();
             let scout_event_sender = self.event_tx.clone();
             let champion_data = self.champion_data.clone();
+            let match_repository = self.match_repository.clone();
             self.tasks.spawn(async move {
                 if let Ok(session) = scout_api.get_gameflow_session().await {
                     let game_mode = session
@@ -911,7 +920,12 @@ impl MainLoop {
                     );
 
                     if !snapshot.my_team.is_empty() {
-                        let scout = ScoutService::new(scout_api, scout_event_sender, champion_data);
+                        let scout = ScoutService::new(
+                            scout_api,
+                            scout_event_sender,
+                            champion_data,
+                            match_repository,
+                        );
                         scout
                             .execute_full_scout(snapshot, options, game_mode, token)
                             .await;
@@ -945,6 +959,7 @@ impl MainLoop {
             let scout_api = api.clone();
             let scout_event_sender = self.event_tx.clone();
             let champion_data = self.champion_data.clone();
+            let match_repository = self.match_repository.clone();
             self.tasks.spawn(async move {
                 let mut snapshot = premade::extract_teams_from_session(&session);
                 // 选人阶段的敌方数据不在本地客户端，只分析我方。
@@ -963,7 +978,12 @@ impl MainLoop {
                                     .as_ref()
                                     .and_then(|queue| queue.game_mode.clone())
                             });
-                    let scout = ScoutService::new(scout_api, scout_event_sender, champion_data);
+                    let scout = ScoutService::new(
+                        scout_api,
+                        scout_event_sender,
+                        champion_data,
+                        match_repository,
+                    );
                     scout
                         .execute_full_scout(snapshot, options, game_mode, token)
                         .await;
@@ -1004,9 +1024,13 @@ impl MainLoop {
         };
         self.last_match_loaded = true;
         let static_data = self.static_data.clone();
+        let match_repository = self.match_repository.clone();
         let event_tx = self.event_tx.clone();
+        let history_count = self.config.lock().history_count;
         self.tasks.spawn(async move {
-            if let Some(view) = last_match::load(&api, &static_data).await {
+            if let Some(view) =
+                last_match::load(&api, &static_data, &match_repository, history_count).await
+            {
                 let _ = event_tx
                     .send(AppEvent::LastMatch {
                         title: view.title,
