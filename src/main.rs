@@ -135,21 +135,6 @@ async fn main() {
         main_loop.run().await;
     });
 
-    // 启动 Tick 服务
-    let tick_shutdown = shutdown.clone();
-    let tick_event_sender = event_tx.clone();
-    let tick_task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = tick_shutdown.cancelled() => break,
-                _ = sleep(Duration::from_secs(1)) => {}
-            }
-            if tick_event_sender.send(AppEvent::Tick).await.is_err() {
-                break;
-            }
-        }
-    });
-
     // 连接监控与退出信号：任一结束都触发整体关停。
     let mut connection_task = tokio::spawn(connection_monitor_loop(event_tx, shutdown.clone()));
     let mut main_loop_done = false;
@@ -173,7 +158,6 @@ async fn main() {
     if !connection_done {
         let _ = connection_task.await;
     }
-    let _ = tick_task.await;
     overlay.shutdown();
 }
 

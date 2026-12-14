@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tokio::time::sleep;
+use tokio::time::{sleep, sleep_until, Instant};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::app::config::SharedConfig;
-use crate::app::event::{AppEvent, ScoutTarget, TrayAction};
+use crate::app::event::{AppEvent, ScoutTarget, TimerId, TrayAction};
 use crate::app::scout::ScoutService;
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
@@ -32,10 +32,10 @@ pub struct MainLoop {
     config: SharedConfig,
     api: Option<LcuClient>,
 
-    // 隐藏倒计时
-    hide_timer: Option<u32>,
-    // 自动接受倒计时
-    accept_timer: Option<u32>,
+    // 定时器代次：新调度/取消时递增，过期任务的事件会被忽略
+    hide_generation: u64,
+    accept_generation: u64,
+    accept_scheduled: bool,
 
     // 缓存分析结果以便重新排序渲染
     premade_message: String,
@@ -69,8 +69,9 @@ impl MainLoop {
             state,
             config,
             api: None,
-            hide_timer: None,
-            accept_timer: None,
+            hide_generation: 0,
+            accept_generation: 0,
+            accept_scheduled: false,
             premade_message: String::new(),
             my_scores: HashMap::new(),
             their_scores: HashMap::new(),
@@ -192,8 +193,8 @@ impl MainLoop {
                 AppEvent::HotKeyF1 => {
                     self.toggle_hud1().await;
                 }
-                AppEvent::Tick => {
-                    self.handle_tick().await;
+                AppEvent::TimerFired { id, generation } => {
+                    self.handle_timer_fired(id, generation).await;
                 }
                 AppEvent::ScoutResult {
                     puuid,
@@ -294,6 +295,7 @@ impl MainLoop {
                 debug!("正在取消战绩分析任务 (非游戏进程)");
                 token.cancel();
             }
+            self.cancel_hide();
             view_model.hud1_title = if phase == gameflow::NONE {
                 "已连接".to_string()
             } else {
@@ -301,7 +303,6 @@ impl MainLoop {
             };
             view_model.hud1_lines.clear();
             self.reset_scout_results();
-            self.hide_timer = None;
         } else {
             view_model.hud1_title = format!("当前阶段: {}", phase);
         }
@@ -325,9 +326,9 @@ impl MainLoop {
             if should_analyze {
                 self.start_ingame_scout().await;
             }
-            self.hide_timer = Some(120);
+            self.schedule_hide(Duration::from_secs(120));
         } else if phase == gameflow::CHAMP_SELECT {
-            self.hide_timer = None;
+            self.cancel_hide();
         } else if phase == gameflow::PRE_END_OF_GAME || phase == gameflow::END_OF_GAME {
             self.handle_end_of_game().await;
         }
@@ -340,7 +341,7 @@ impl MainLoop {
             return;
         };
         if state != "InProgress" {
-            self.accept_timer = None;
+            self.cancel_accept();
             return;
         }
         let (auto_accept, delay_secs) = {
@@ -351,10 +352,10 @@ impl MainLoop {
             )
         };
         if !auto_accept {
-            self.accept_timer = None;
+            self.cancel_accept();
             return;
         }
-        if self.accept_timer.is_some() {
+        if self.accept_scheduled {
             return;
         }
         if delay_secs == 0 {
@@ -362,7 +363,7 @@ impl MainLoop {
                 let _ = api.accept_ready_check().await;
             }
         } else {
-            self.accept_timer = Some(delay_secs);
+            self.schedule_accept(Duration::from_secs(u64::from(delay_secs)));
         }
     }
 
@@ -416,12 +417,15 @@ impl MainLoop {
     async fn handle_tray_action(&mut self, action: TrayAction) {
         match action {
             TrayAction::ToggleAutoAccept => {
-                let mut config = self.config.lock();
-                config.auto_accept_enabled = !config.auto_accept_enabled;
-                info!("配置更新: 自动接受对局 -> {}", config.auto_accept_enabled);
-                config.save();
-                if !config.auto_accept_enabled {
-                    self.accept_timer = None;
+                let auto_accept_enabled = {
+                    let mut config = self.config.lock();
+                    config.auto_accept_enabled = !config.auto_accept_enabled;
+                    info!("配置更新: 自动接受对局 -> {}", config.auto_accept_enabled);
+                    config.save();
+                    config.auto_accept_enabled
+                };
+                if !auto_accept_enabled {
+                    self.cancel_accept();
                 }
             }
             TrayAction::ToggleAutoHonor => {
@@ -605,36 +609,62 @@ impl MainLoop {
         }
     }
 
-    async fn handle_tick(&mut self) {
-        let mut changed = false;
-        let mut view_model = self.view_model_tx.borrow().clone();
+    fn schedule_hide(&mut self, after: Duration) {
+        self.hide_generation = self.hide_generation.wrapping_add(1);
+        self.spawn_timer(TimerId::HideHud, after, self.hide_generation);
+    }
 
-        if let Some(mut t) = self.hide_timer {
-            if t > 0 {
-                t -= 1;
-                self.hide_timer = Some(t);
-                if t == 0 {
+    fn cancel_hide(&mut self) {
+        self.hide_generation = self.hide_generation.wrapping_add(1);
+    }
+
+    fn schedule_accept(&mut self, after: Duration) {
+        self.accept_generation = self.accept_generation.wrapping_add(1);
+        self.accept_scheduled = true;
+        self.spawn_timer(TimerId::AcceptReadyCheck, after, self.accept_generation);
+    }
+
+    fn cancel_accept(&mut self) {
+        self.accept_generation = self.accept_generation.wrapping_add(1);
+        self.accept_scheduled = false;
+    }
+
+    fn spawn_timer(&self, id: TimerId, after: Duration, generation: u64) {
+        let deadline = Instant::now() + after;
+        let event_tx = self.event_tx.clone();
+        let shutdown = self.shutdown.clone();
+        self.tasks.spawn(async move {
+            tokio::select! {
+                _ = shutdown.cancelled() => {}
+                _ = sleep_until(deadline) => {
+                    let _ = event_tx.send(AppEvent::TimerFired { id, generation }).await;
+                }
+            }
+        });
+    }
+
+    async fn handle_timer_fired(&mut self, id: TimerId, generation: u64) {
+        match id {
+            TimerId::HideHud => {
+                if generation != self.hide_generation {
+                    return;
+                }
+                self.cancel_hide();
+                let mut view_model = self.view_model_tx.borrow().clone();
+                if view_model.hud1_visible {
                     view_model.hud1_visible = false;
-                    changed = true;
+                    self.send_vm(view_model);
                 }
             }
-        }
-
-        if let Some(mut t) = self.accept_timer {
-            if t > 0 {
-                t -= 1;
-                self.accept_timer = Some(t);
-                if t == 0 {
-                    if let Some(api) = &self.api {
-                        let _ = api.accept_ready_check().await;
-                    }
-                    self.accept_timer = None;
+            TimerId::AcceptReadyCheck => {
+                if generation != self.accept_generation {
+                    return;
+                }
+                self.accept_scheduled = false;
+                if let Some(api) = &self.api {
+                    let _ = api.accept_ready_check().await;
                 }
             }
-        }
-
-        if changed {
-            self.send_vm(view_model);
         }
     }
 
@@ -685,12 +715,12 @@ impl MainLoop {
                 || phase == gameflow::GAME_START
                 || phase == gameflow::RECONNECT;
             if is_in_game {
-                self.hide_timer = Some(30);
+                self.schedule_hide(Duration::from_secs(30));
             } else {
-                self.hide_timer = None;
+                self.cancel_hide();
             }
         } else {
-            self.hide_timer = None;
+            self.cancel_hide();
         }
         self.send_vm(view_model);
     }

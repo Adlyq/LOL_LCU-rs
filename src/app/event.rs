@@ -26,8 +26,8 @@ pub enum AppEvent {
     /// 全局快捷键 F1。
     HotKeyF1,
 
-    /// 每秒一次的计时器信号。
-    Tick,
+    /// 定时器到期。
+    TimerFired { id: TimerId, generation: u64 },
 
     /// 战绩分析结果 (Prophet/Premade)。
     ScoutResult {
@@ -47,6 +47,15 @@ pub enum AppEvent {
 
     /// 程序退出信号。
     Quit,
+}
+
+/// 需要投递到主循环的命名定时器。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerId {
+    /// 隐藏 HUD1。
+    HideHud,
+    /// 自动接受就绪检查。
+    AcceptReadyCheck,
 }
 
 /// 一条战绩分析结果归属于哪一方。
