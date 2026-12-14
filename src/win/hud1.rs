@@ -5,16 +5,15 @@ use std::{ptr, slice};
 use tracing::trace;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPath, CreatePen, DeleteObject, EndPath, GetDC, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, StrokePath, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, PS_SOLID,
-    TRANSPARENT,
+    BeginPath, EndPath, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, StrokePath,
+    TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC, HPEN, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowRect, UpdateLayeredWindow, HTTRANSPARENT, ULW_ALPHA, WM_NCHITTEST,
 };
 
 use crate::win::overlay::WindowState;
-use crate::win::{base, theme, winapi};
+use crate::win::{theme, winapi};
 use lol_lcu_core::app::viewmodel::HudRowKind;
 
 pub unsafe extern "system" fn hud_wnd_proc(
@@ -52,6 +51,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         let screen_dc = GetDC(HWND::default());
         let font = renderer.font();
         let prophet_font = renderer.prophet_font();
+        let outline_pen = renderer.outline_pen();
         let surface = renderer.hud_surface(screen_dc, window_width, window_height);
         let memory_dc = surface.memory_dc();
         ptr::write_bytes(
@@ -68,7 +68,14 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
         // 渲染标题
         if !view_model.hud1_title.is_empty() {
             let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(memory_dc, &view_model.hud1_title, x, y, theme::title());
+            draw_optimized_stroked_text(
+                memory_dc,
+                &view_model.hud1_title,
+                x,
+                y,
+                theme::title(),
+                outline_pen,
+            );
             SelectObject(memory_dc, old_font);
             y += theme::TITLE_HEIGHT;
         }
@@ -82,7 +89,7 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 font
             };
             let old_font = SelectObject(memory_dc, font);
-            draw_optimized_stroked_text(memory_dc, &row.text, x, y, color);
+            draw_optimized_stroked_text(memory_dc, &row.text, x, y, color, outline_pen);
             SelectObject(memory_dc, old_font);
             y += theme::LINE_HEIGHT;
         }
@@ -126,14 +133,20 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
 }
 
 /// 使用 GDI Path API 优化的高性能描边渲染。
-unsafe fn draw_optimized_stroked_text(hdc: HDC, text: &str, x: i32, y: i32, color: COLORREF) {
+unsafe fn draw_optimized_stroked_text(
+    hdc: HDC,
+    text: &str,
+    x: i32,
+    y: i32,
+    color: COLORREF,
+    pen: HPEN,
+) {
     // SAFETY: hdc 是调用方创建并保持有效的设备上下文，GDI 对象在函数返回前释放。
     unsafe {
         let wide_text = winapi::to_wide(text);
         let text_slice = &wide_text[..wide_text.len() - 1];
 
         // 1. 绘制描边
-        let pen = CreatePen(PS_SOLID, 3, base::rgb(10, 10, 10)); // 3像素宽的黑色描边
         let old_pen = SelectObject(hdc, pen);
 
         let _ = BeginPath(hdc);
@@ -148,6 +161,5 @@ unsafe fn draw_optimized_stroked_text(hdc: HDC, text: &str, x: i32, y: i32, colo
         let _ = TextOutW(hdc, x, y, text_slice);
 
         SelectObject(hdc, old_pen);
-        let _ = DeleteObject(pen);
     }
 }

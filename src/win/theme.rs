@@ -6,6 +6,21 @@ use lol_lcu_core::app::viewmodel::HudRowKind;
 
 use crate::win::base;
 
+/// HUD1 文字描边颜色。
+pub fn outline() -> COLORREF {
+    base::rgb(10, 10, 10)
+}
+
+/// HUD2 容器边框颜色。
+pub fn bench_border() -> COLORREF {
+    base::rgb(128, 128, 128)
+}
+
+/// HUD2 槽位边框颜色。
+pub fn bench_slot() -> COLORREF {
+    base::rgb(160, 160, 160)
+}
+
 /// HUD1 标题颜色。
 pub fn title() -> COLORREF {
     base::rgb(0, 255, 0)

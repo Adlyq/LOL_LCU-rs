@@ -4,16 +4,16 @@ use std::{ptr, slice};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreatePen, DeleteObject, GetDC, GetStockObject, ReleaseDC, RoundRect, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, NULL_BRUSH, PS_SOLID,
+    GetDC, GetStockObject, ReleaseDC, RoundRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+    BLENDFUNCTION, NULL_BRUSH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, GetWindowRect, UpdateLayeredWindow, GWLP_USERDATA, HTCLIENT,
     HTTRANSPARENT, ULW_ALPHA, WM_LBUTTONDOWN, WM_NCHITTEST,
 };
 
+use crate::win::events;
 use crate::win::overlay::WindowState;
-use crate::win::{base, events};
 use lol_lcu_core::app::event::AppEvent;
 
 // 布局常量 (1920x1080 模板)
@@ -216,6 +216,8 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
             return;
         }
 
+        let border_pen = renderer.bench_border_pen();
+        let slot_pen = renderer.bench_slot_pen();
         let screen_dc = GetDC(HWND::default());
         let surface = renderer.bench_surface(screen_dc, hud_width, hud_height);
         let memory_dc = surface.memory_dc();
@@ -250,8 +252,7 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
                 },
             );
 
-            let gray_pen = CreatePen(PS_SOLID, 1, base::rgb(128, 128, 128));
-            let old_pen = SelectObject(memory_dc, gray_pen);
+            let old_pen = SelectObject(memory_dc, border_pen);
             let old_brush = SelectObject(memory_dc, GetStockObject(NULL_BRUSH));
             let _ = RoundRect(
                 memory_dc,
@@ -263,7 +264,6 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
                 (10.0 * scale_y) as i32,
             );
 
-            let slot_pen = CreatePen(PS_SOLID, 1, base::rgb(160, 160, 160));
             SelectObject(memory_dc, slot_pen);
             for index in 0..BENCH_SLOT_COUNT {
                 // 获取相对于 LCU 整体的槽位矩形，然后转换到局部坐标
@@ -315,8 +315,6 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
 
             SelectObject(memory_dc, old_pen);
             SelectObject(memory_dc, old_brush);
-            let _ = DeleteObject(gray_pen);
-            let _ = DeleteObject(slot_pen);
         }
 
         let destination_point = POINT {

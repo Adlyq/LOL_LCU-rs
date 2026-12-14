@@ -6,10 +6,10 @@ use std::{mem, ptr};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, SelectObject,
-    ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, VARIABLE_PITCH,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, DeleteDC, DeleteObject,
+    SelectObject, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DIB_RGB_COLORS, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ, HPEN,
+    OUT_DEFAULT_PRECIS, PS_SOLID, VARIABLE_PITCH,
 };
 
 use crate::win::{theme, winapi};
@@ -126,6 +126,9 @@ impl Drop for Surface {
 pub struct HudRenderer {
     font: HFONT,
     prophet_font: HFONT,
+    outline_pen: HPEN,
+    bench_border_pen: HPEN,
+    bench_slot_pen: HPEN,
     hud_surface: Surface,
     bench_surface: Surface,
 }
@@ -168,9 +171,15 @@ impl HudRenderer {
                 (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
                 PCWSTR(face_name.as_ptr()),
             );
+            let outline_pen = CreatePen(PS_SOLID, 3, theme::outline());
+            let bench_border_pen = CreatePen(PS_SOLID, 1, theme::bench_border());
+            let bench_slot_pen = CreatePen(PS_SOLID, 1, theme::bench_slot());
             Self {
                 font,
                 prophet_font,
+                outline_pen,
+                bench_border_pen,
+                bench_slot_pen,
                 hud_surface: Surface::default(),
                 bench_surface: Surface::default(),
             }
@@ -183,6 +192,18 @@ impl HudRenderer {
 
     pub fn prophet_font(&self) -> HFONT {
         self.prophet_font
+    }
+
+    pub fn outline_pen(&self) -> HPEN {
+        self.outline_pen
+    }
+
+    pub fn bench_border_pen(&self) -> HPEN {
+        self.bench_border_pen
+    }
+
+    pub fn bench_slot_pen(&self) -> HPEN {
+        self.bench_slot_pen
     }
 
     pub fn hud_surface(&mut self, screen_dc: HDC, width: i32, height: i32) -> &mut Surface {
@@ -205,6 +226,11 @@ impl Drop for HudRenderer {
             }
             if !self.prophet_font.is_invalid() {
                 let _ = DeleteObject(self.prophet_font);
+            }
+            for pen in [self.outline_pen, self.bench_border_pen, self.bench_slot_pen] {
+                if !pen.is_invalid() {
+                    let _ = DeleteObject(pen);
+                }
             }
         }
     }
