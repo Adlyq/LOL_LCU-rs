@@ -8,7 +8,9 @@ use parking_lot::Mutex;
 use tracing::{debug, warn};
 
 use super::error::ChampionDataError;
-use super::model::{opgg_region, AugmentStat, ChampionStat, ResolvedMode, SourceKind};
+use super::model::{
+    opgg_region, AugmentStat, ChampionAugmentStat, ChampionStat, ResolvedMode, SourceKind,
+};
 use super::{opgg, qq101};
 
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -109,6 +111,31 @@ impl ChampionDataService {
                 None
             }
         }
+    }
+
+    /// 拉取单个英雄的海克斯强化评级。
+    pub async fn champion_augments(
+        &self,
+        champion_id: i64,
+        source: SourceKind,
+    ) -> Vec<ChampionAugmentStat> {
+        let result = match source {
+            SourceKind::Qq101 => qq101::fetch_champion_augments(&self.client, champion_id).await,
+            SourceKind::Opgg => opgg::fetch_mayhem_augments(&self.client, champion_id)
+                .await
+                .map(|augments| {
+                    augments
+                        .into_iter()
+                        .map(|augment| ChampionAugmentStat {
+                            augment_id: augment.augment_id,
+                            tier: augment.tier,
+                            grade: None,
+                            pick_rate: augment.pick_rate,
+                        })
+                        .collect()
+                }),
+        };
+        result.unwrap_or_default()
     }
 
     async fn fetch(

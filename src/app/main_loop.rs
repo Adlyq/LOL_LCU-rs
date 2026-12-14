@@ -2,6 +2,7 @@
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,10 +19,11 @@ use crate::app::scout::{ScoutOptions, ScoutService};
 use crate::app::sniper::SniperService;
 use crate::app::state::{ActivePick, RuntimeState};
 use crate::app::viewmodel::{HudRow, HudRowKind, ViewModel};
-use crate::app::{handlers, premade, tasks};
+use crate::app::{augment_panel, handlers, last_match, premade, tasks};
 use crate::lcu::api::{gameflow, LcuClient};
 use crate::lcu::dto::{ChampSelectSession, LcuNotification, ReadyCheckState};
-use crate::providers::champion_data::ChampionDataService;
+use crate::providers::champion_data::{ChampionDataService, ChampionDataSnapshot};
+use crate::providers::static_data::{StaticData, StaticDataService};
 
 #[derive(Debug, Clone)]
 struct ScoreLine {
@@ -42,6 +44,10 @@ pub struct MainLoopContext {
     pub shutdown: CancellationToken,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "定时器与面板开关是相互独立的状态位，合并成 enum 会引入无效组合"
+)]
 pub struct MainLoop {
     event_tx: mpsc::Sender<AppEvent>,
     event_rx: mpsc::Receiver<AppEvent>,
@@ -54,9 +60,15 @@ pub struct MainLoop {
     session_tx: watch::Sender<Option<ChampSelectSession>>,
     api: Option<LcuClient>,
     champion_data: Arc<ChampionDataService>,
+    static_data: Arc<StaticDataService>,
+    static_data_cache: Option<Arc<StaticData>>,
+    static_data_loading: bool,
+    champion_snapshot: Option<Arc<ChampionDataSnapshot>>,
+    current_champion_id: Option<i64>,
+    augment_loading: bool,
+    last_match_loaded: bool,
 
     // 定时器代次：新调度/取消时递增，过期任务的事件会被忽略
-    hide_generation: u64,
     accept_generation: u64,
     accept_scheduled: bool,
     play_again_generation: u64,
@@ -117,7 +129,13 @@ impl MainLoop {
             session_tx,
             api: None,
             champion_data: ChampionDataService::shared(),
-            hide_generation: 0,
+            static_data: StaticDataService::shared(),
+            static_data_cache: None,
+            static_data_loading: false,
+            champion_snapshot: None,
+            current_champion_id: None,
+            augment_loading: false,
+            last_match_loaded: false,
             accept_generation: 0,
             accept_scheduled: false,
             play_again_generation: 0,
@@ -199,6 +217,11 @@ impl MainLoop {
                 AppEvent::LcuDisconnected => {
                     warn!("事件处理: LcuDisconnected, 执行清理");
                     self.api = None;
+                    self.last_match_loaded = false;
+                    self.champion_snapshot = None;
+                    self.current_champion_id = None;
+                    self.augment_loading = false;
+                    self.static_data_loading = false;
                     self.reset_scout_results();
                     if let Some(token) = self.lcu_token.take() {
                         token.cancel();
@@ -220,6 +243,9 @@ impl MainLoop {
                     view_model.hud1_lines.clear();
                     view_model.hud2_selected_slot = None;
                     view_model.bench_champion_ids.clear();
+                    view_model.bench_labels.clear();
+                    view_model.augment_panel_visible = false;
+                    view_model.augment_lines.clear();
                     self.send_vm(view_model);
                 }
                 AppEvent::Lcu(notification) => {
@@ -254,6 +280,9 @@ impl MainLoop {
                 AppEvent::HotKeyF1 => {
                     self.toggle_hud1().await;
                 }
+                AppEvent::HotKeyF2 => {
+                    self.toggle_augment_panel().await;
+                }
                 AppEvent::TimerFired { id, generation } => {
                     self.handle_timer_fired(id, generation).await;
                 }
@@ -265,6 +294,58 @@ impl MainLoop {
                 } => {
                     self.handle_scout_result(puuid, content, grade, target)
                         .await;
+                }
+                AppEvent::LastMatch { title, lines } => {
+                    let phase = self.view_model_tx.borrow().current_phase.clone();
+                    if !matches!(
+                        phase.as_str(),
+                        gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK
+                    ) {
+                        self.last_match_loaded = false;
+                        return;
+                    }
+                    self.last_match_loaded = true;
+                    let mut view_model = self.view_model_tx.borrow().clone();
+                    view_model.hud1_title = title;
+                    view_model.hud1_lines = lines;
+                    self.send_vm(view_model);
+                }
+                AppEvent::ChampionData(snapshot) => {
+                    self.champion_snapshot = Some(snapshot);
+                    self.rebuild_hud();
+                    if self.static_data_cache.is_none() && !self.static_data_loading {
+                        self.static_data_loading = true;
+                        let static_data = self.static_data.clone();
+                        let event_tx = self.event_tx.clone();
+                        self.tasks.spawn(async move {
+                            if let Some(data) = static_data.get().await {
+                                let _ = event_tx.send(AppEvent::StaticData(data)).await;
+                            }
+                        });
+                    }
+                }
+                AppEvent::StaticData(data) => {
+                    self.static_data_loading = false;
+                    self.static_data_cache = Some(data);
+                    self.rebuild_hud();
+                }
+                AppEvent::GameSession { champion_id } => {
+                    self.set_current_champion(champion_id);
+                }
+                AppEvent::AugmentData {
+                    champion_id,
+                    title,
+                    lines,
+                } => {
+                    if self.current_champion_id != Some(champion_id) {
+                        return;
+                    }
+                    self.augment_loading = false;
+                    let mut view_model = self.view_model_tx.borrow().clone();
+                    view_model.augment_title = title;
+                    view_model.augment_lines = lines;
+                    view_model.augment_panel_visible = true;
+                    self.send_vm(view_model);
                 }
                 AppEvent::WindowRectUpdated {
                     x,
@@ -339,7 +420,8 @@ impl MainLoop {
         self.champ_select_active
             .store(phase == gameflow::CHAMP_SELECT, Ordering::Relaxed);
         view_model.hud2_visible = phase == gameflow::CHAMP_SELECT;
-        view_model.hud1_visible = true;
+        view_model.hud1_visible =
+            !matches!(phase.as_str(), gameflow::IN_PROGRESS | gameflow::RECONNECT);
 
         // 1. 任务生命周期管理
         if phase != gameflow::CHAMP_SELECT {
@@ -351,6 +433,7 @@ impl MainLoop {
             let _ = self.session_tx.send(None);
             view_model.hud2_selected_slot = None;
             view_model.bench_champion_ids.clear();
+            view_model.bench_labels.clear();
         }
 
         let is_in_game_process = phase == gameflow::CHAMP_SELECT
@@ -362,16 +445,35 @@ impl MainLoop {
                 debug!("正在取消战绩分析任务 (非游戏进程)");
                 token.cancel();
             }
-            self.cancel_hide();
-            view_model.hud1_title = if phase == gameflow::NONE {
-                "已连接".to_string()
-            } else {
-                format!("当前阶段: {}", phase)
-            };
-            view_model.hud1_lines.clear();
             self.reset_scout_results();
+            match phase.as_str() {
+                gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK => {
+                    if !self.last_match_loaded {
+                        view_model.hud1_lines.clear();
+                    }
+                    view_model.hud1_title = "上一局".to_string();
+                    self.ensure_last_match();
+                }
+                gameflow::NONE => {
+                    view_model.hud1_title = "已连接".to_string();
+                    view_model.hud1_lines.clear();
+                    self.last_match_loaded = false;
+                }
+                _ => {
+                    view_model.hud1_title = format!("阶段: {phase}");
+                    view_model.hud1_lines.clear();
+                    view_model.hud1_visible = false;
+                    self.last_match_loaded = false;
+                }
+            }
         } else {
-            view_model.hud1_title = format!("当前阶段: {}", phase);
+            view_model.hud1_title = match phase.as_str() {
+                gameflow::CHAMP_SELECT => "选人",
+                gameflow::GAME_START => "对局加载",
+                gameflow::IN_PROGRESS => "对局中",
+                _ => "重连中",
+            }
+            .to_string();
         }
 
         {
@@ -381,6 +483,13 @@ impl MainLoop {
                 state.cancel_pick_task();
                 view_model.hud2_selected_slot = None;
             }
+        }
+
+        if phase == gameflow::CHAMP_SELECT {
+            self.last_match_loaded = false;
+            self.reset_scout_results();
+            view_model.hud1_lines.clear();
+            view_model.hud1_visible = true;
         }
 
         if phase == gameflow::IN_PROGRESS || phase == gameflow::GAME_START {
@@ -393,11 +502,16 @@ impl MainLoop {
             if should_analyze {
                 self.start_ingame_scout().await;
             }
-            self.schedule_hide(Duration::from_secs(120));
-        } else if phase == gameflow::CHAMP_SELECT {
-            self.cancel_hide();
+            view_model.hud1_visible = phase == gameflow::GAME_START;
         } else if phase == gameflow::PRE_END_OF_GAME || phase == gameflow::END_OF_GAME {
             self.handle_end_of_game().await;
+        }
+
+        if phase != gameflow::IN_PROGRESS {
+            view_model.augment_panel_visible = false;
+            view_model.augment_lines.clear();
+            view_model.augment_title.clear();
+            self.augment_loading = false;
         }
 
         self.apply_auto_gameflow_timers(&phase);
@@ -465,6 +579,7 @@ impl MainLoop {
     }
 
     async fn handle_session_updated(&mut self, session: ChampSelectSession) {
+        self.set_current_champion(session.local_player().and_then(|player| player.champion_id));
         let bench = session.bench_ids();
         let (bench_changed, pick_canceled) = {
             let mut state = self.state.lock();
@@ -495,6 +610,7 @@ impl MainLoop {
             }
             self.send_vm(view_model);
         }
+        self.rebuild_hud();
 
         let should_analyze = {
             let mut state = self.state.lock();
@@ -737,6 +853,24 @@ impl MainLoop {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_owned();
+                    let local_champion_id = session
+                        .data()
+                        .local_player
+                        .as_ref()
+                        .and_then(|player| player.champion_id)
+                        .or_else(|| {
+                            session
+                                .data()
+                                .player_champion_selections
+                                .iter()
+                                .find(|player| player.puuid.as_deref() == Some(my_puuid.as_str()))
+                                .and_then(|player| player.champion_id)
+                        });
+                    let _ = scout_event_sender
+                        .send(AppEvent::GameSession {
+                            champion_id: local_champion_id,
+                        })
+                        .await;
                     let champion_names = scout_api
                         .get_champion_id_name_map()
                         .await
@@ -832,13 +966,26 @@ impl MainLoop {
         }
     }
 
-    fn schedule_hide(&mut self, after: Duration) {
-        self.hide_generation = self.hide_generation.wrapping_add(1);
-        self.spawn_timer(TimerId::HideHud, after, self.hide_generation);
-    }
-
-    fn cancel_hide(&mut self) {
-        self.hide_generation = self.hide_generation.wrapping_add(1);
+    fn ensure_last_match(&mut self) {
+        if self.last_match_loaded {
+            return;
+        }
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        self.last_match_loaded = true;
+        let static_data = self.static_data.clone();
+        let event_tx = self.event_tx.clone();
+        self.tasks.spawn(async move {
+            if let Some(view) = last_match::load(&api, &static_data).await {
+                let _ = event_tx
+                    .send(AppEvent::LastMatch {
+                        title: view.title,
+                        lines: view.lines,
+                    })
+                    .await;
+            }
+        });
     }
 
     fn schedule_accept(&mut self, after: Duration) {
@@ -886,17 +1033,6 @@ impl MainLoop {
 
     async fn handle_timer_fired(&mut self, id: TimerId, generation: u64) {
         match id {
-            TimerId::HideHud => {
-                if generation != self.hide_generation {
-                    return;
-                }
-                self.cancel_hide();
-                let mut view_model = self.view_model_tx.borrow().clone();
-                if view_model.hud1_visible {
-                    view_model.hud1_visible = false;
-                    self.send_vm(view_model);
-                }
-            }
             TimerId::AcceptReadyCheck => {
                 if generation != self.accept_generation {
                     return;
@@ -934,6 +1070,13 @@ impl MainLoop {
         grade: Option<String>,
         target: ScoutTarget,
     ) {
+        let phase = self.view_model_tx.borrow().current_phase.clone();
+        if matches!(
+            phase.as_str(),
+            gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK
+        ) {
+            return;
+        }
         match target {
             ScoutTarget::Premade => self.premade_message = content,
             ScoutTarget::MyTeam => {
@@ -945,7 +1088,19 @@ impl MainLoop {
             }
         }
 
+        self.rebuild_hud();
+    }
+
+    fn rebuild_hud(&mut self) {
+        let phase = self.view_model_tx.borrow().current_phase.clone();
+        let is_lobby = matches!(
+            phase.as_str(),
+            gameflow::LOBBY | gameflow::MATCHMAKING | gameflow::READY_CHECK
+        );
         let mut rows = Vec::new();
+        if let Some(row) = self.selected_champion_row() {
+            rows.push(row);
+        }
         if !self.premade_message.is_empty() {
             for line in self.premade_message.lines() {
                 let kind = if line.is_empty() {
@@ -1003,27 +1158,128 @@ impl MainLoop {
         }
 
         let mut view_model = self.view_model_tx.borrow().clone();
-        view_model.hud1_lines = rows;
+        if !is_lobby {
+            view_model.hud1_lines = rows;
+        }
+        view_model.bench_labels = self.bench_labels(&view_model.bench_champion_ids);
         self.send_vm(view_model);
+    }
+
+    fn set_current_champion(&mut self, champion_id: Option<i64>) {
+        if self.current_champion_id == champion_id {
+            return;
+        }
+        self.current_champion_id = champion_id;
+        self.augment_loading = false;
+        let mut view_model = self.view_model_tx.borrow().clone();
+        view_model.augment_lines.clear();
+        view_model.augment_title.clear();
+        view_model.augment_panel_visible = false;
+        self.send_vm(view_model);
+        self.rebuild_hud();
+    }
+
+    fn selected_champion_row(&self) -> Option<HudRow> {
+        let champion_id = self.current_champion_id?;
+        let stat = self.champion_snapshot.as_ref()?.champion(champion_id)?;
+        let name = self
+            .static_data_cache
+            .as_ref()
+            .map_or("", |data| data.champion_name(champion_id));
+        let name = if name.is_empty() {
+            format!("#{champion_id}")
+        } else {
+            name.to_owned()
+        };
+        let mut text = format!("[选中] {name}");
+        if let Some(win_rate) = stat.win_rate {
+            let _ = write!(text, " 胜率{:.0}%", win_rate * 100.0);
+        }
+        if let Some(tier) = stat.tier {
+            let _ = write!(text, " T{tier}");
+        }
+        Some(HudRow {
+            text,
+            kind: HudRowKind::ChampionDetail,
+        })
+    }
+
+    fn bench_labels(&self, champion_ids: &[i64]) -> Vec<String> {
+        champion_ids
+            .iter()
+            .map(|champion_id| {
+                let Some(stat) = self
+                    .champion_snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.champion(*champion_id))
+                else {
+                    return String::new();
+                };
+                let mut label = String::new();
+                if let Some(tier) = stat.tier {
+                    let _ = write!(label, "T{tier} ");
+                }
+                if let Some(win_rate) = stat.win_rate {
+                    let _ = write!(label, "{:.0}%", win_rate * 100.0);
+                }
+                label.trim().to_owned()
+            })
+            .collect()
+    }
+
+    async fn toggle_augment_panel(&mut self) {
+        let (visible, empty) = {
+            let view_model = self.view_model_tx.borrow();
+            (
+                view_model.augment_panel_visible,
+                view_model.augment_lines.is_empty(),
+            )
+        };
+        let next = !visible;
+        let mut view_model = self.view_model_tx.borrow().clone();
+        view_model.augment_panel_visible = next;
+        self.send_vm(view_model);
+
+        if next && empty && !self.augment_loading {
+            self.load_augment_panel();
+        }
+    }
+
+    fn load_augment_panel(&mut self) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        let source = self.config.lock().champion_data_source;
+        let Some(champion_id) = self.current_champion_id else {
+            let mut view_model = self.view_model_tx.borrow().clone();
+            view_model.augment_title = "[海克斯]".to_string();
+            view_model.augment_lines = vec![HudRow {
+                text: "未获取到当前英雄".to_string(),
+                kind: HudRowKind::Augment,
+            }];
+            self.send_vm(view_model);
+            return;
+        };
+        self.augment_loading = true;
+        let champion_data = self.champion_data.clone();
+        let static_data = self.static_data.clone();
+        let event_tx = self.event_tx.clone();
+        self.tasks.spawn(async move {
+            let (title, lines) =
+                augment_panel::load(&api, &champion_data, &static_data, champion_id, source).await;
+            let _ = event_tx
+                .send(AppEvent::AugmentData {
+                    champion_id,
+                    title,
+                    lines,
+                })
+                .await;
+        });
     }
 
     async fn toggle_hud1(&mut self) {
         let mut view_model = self.view_model_tx.borrow().clone();
         view_model.hud1_visible = !view_model.hud1_visible;
-
-        if view_model.hud1_visible {
-            let phase = &view_model.current_phase;
-            let is_in_game = phase == gameflow::IN_PROGRESS
-                || phase == gameflow::GAME_START
-                || phase == gameflow::RECONNECT;
-            if is_in_game {
-                self.schedule_hide(Duration::from_secs(30));
-            } else {
-                self.cancel_hide();
-            }
-        } else {
-            self.cancel_hide();
-        }
         self.send_vm(view_model);
     }
 

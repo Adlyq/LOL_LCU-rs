@@ -126,6 +126,7 @@ impl Drop for Surface {
 pub struct HudRenderer {
     font: HFONT,
     prophet_font: HFONT,
+    bench_font: HFONT,
     outline_pen: HPEN,
     bench_border_pen: HPEN,
     bench_slot_pen: HPEN,
@@ -172,11 +173,28 @@ impl HudRenderer {
                 PCWSTR(face_name.as_ptr()),
             );
             let outline_pen = CreatePen(PS_SOLID, 3, theme::outline());
+            let bench_font = CreateFontW(
+                theme::BENCH_FONT_SIZE,
+                0,
+                0,
+                0,
+                FW_BOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                ANTIALIASED_QUALITY.0 as u32,
+                (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
+                PCWSTR(face_name.as_ptr()),
+            );
             let bench_border_pen = CreatePen(PS_SOLID, 1, theme::bench_border());
             let bench_slot_pen = CreatePen(PS_SOLID, 1, theme::bench_slot());
             Self {
                 font,
                 prophet_font,
+                bench_font,
                 outline_pen,
                 bench_border_pen,
                 bench_slot_pen,
@@ -192,6 +210,10 @@ impl HudRenderer {
 
     pub fn prophet_font(&self) -> HFONT {
         self.prophet_font
+    }
+
+    pub fn bench_font(&self) -> HFONT {
+        self.bench_font
     }
 
     pub fn outline_pen(&self) -> HPEN {
@@ -226,6 +248,9 @@ impl Drop for HudRenderer {
             }
             if !self.prophet_font.is_invalid() {
                 let _ = DeleteObject(self.prophet_font);
+            }
+            if !self.bench_font.is_invalid() {
+                let _ = DeleteObject(self.bench_font);
             }
             for pen in [self.outline_pen, self.bench_border_pen, self.bench_slot_pen] {
                 if !pen.is_invalid() {

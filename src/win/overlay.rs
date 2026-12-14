@@ -14,7 +14,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_F1;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F2};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW,
@@ -304,12 +304,15 @@ fn overlay_message_loop(
             let start = Instant::now();
 
             // 可见性联动
-            if state.view_model.hud1_visible != new_view_model.hud1_visible {
+            if state.view_model.hud1_visible != new_view_model.hud1_visible
+                || state.view_model.augment_panel_visible != new_view_model.augment_panel_visible
+            {
+                needs_paint_hud = true;
                 // SAFETY: hud_hwnd 是本线程创建的 HUD 窗口。
                 unsafe {
                     let _ = ShowWindow(
                         hud_hwnd,
-                        if new_view_model.hud1_visible {
+                        if new_view_model.hud1_visible || new_view_model.augment_panel_visible {
                             SW_SHOWNOACTIVATE
                         } else {
                             SW_HIDE
@@ -334,13 +337,17 @@ fn overlay_message_loop(
             // 内容变更检查
             if state.view_model.hud1_lines != new_view_model.hud1_lines
                 || state.view_model.hud1_title != new_view_model.hud1_title
+                || state.view_model.augment_lines != new_view_model.augment_lines
+                || state.view_model.augment_title != new_view_model.augment_title
             {
                 needs_paint_hud = true;
             }
-            if state.view_model.hud2_selected_slot != new_view_model.hud2_selected_slot {
+            if state.view_model.hud2_selected_slot != new_view_model.hud2_selected_slot
+                || state.view_model.bench_labels != new_view_model.bench_labels
+            {
                 needs_paint_bench = true;
                 #[cfg(debug_assertions)]
-                tracing::info!("Overlay: 检测到 HUD2 槽位变更, 标记重绘");
+                tracing::info!("Overlay: 检测到 HUD2 内容变更, 标记重绘");
             }
 
             state.view_model = new_view_model;
@@ -398,7 +405,12 @@ fn overlay_message_loop(
 
         // 执行重绘 (在此处执行可确保在一次消息处理循环内完成从“收到变更”到“呈现”的全过程)
         // SAFETY: state 由本线程独占，Box 存活到进程结束。
-        if needs_paint_hud && unsafe { (*state).view_model.hud1_visible } {
+        // SAFETY: state 由本线程独占，Box 存活到进程结束。
+        let hud_visible = unsafe {
+            let state = &*state;
+            state.view_model.hud1_visible || state.view_model.augment_panel_visible
+        };
+        if needs_paint_hud && hud_visible {
             // SAFETY: hud_hwnd 有效，state 由本线程独占。
             unsafe {
                 hud1::paint_hud(hud_hwnd, &mut *state);
@@ -458,6 +470,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
             if keyboard.vkCode == VK_F1.0 as u32 {
                 if let Some(sender) = HOOK_TX.get() {
                     events::try_send(sender, AppEvent::HotKeyF1);
+                }
+            }
+            if keyboard.vkCode == VK_F2.0 as u32 {
+                if let Some(sender) = HOOK_TX.get() {
+                    events::try_send(sender, AppEvent::HotKeyF2);
                 }
             }
         }

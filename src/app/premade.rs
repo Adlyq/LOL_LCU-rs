@@ -59,12 +59,34 @@ pub fn collect_team_matches(
 ) -> Vec<(i64, Vec<String>)> {
     let mut seen: HashSet<(i64, Vec<String>)> = HashSet::new();
     let mut matches = Vec::new();
+    let mut summary_winners: HashMap<i64, HashSet<String>> = HashMap::new();
+    let mut summary_losers: HashMap<i64, HashSet<String>> = HashMap::new();
 
-    for games in histories.values() {
+    for (puuid, games) in histories {
         for game in games {
             let Some(game_id) = game.game_id else {
                 continue;
             };
+            if game
+                .game_duration
+                .is_some_and(|duration| duration > 0.0 && duration < 300.0)
+            {
+                continue;
+            }
+
+            if game.participants.len() <= 1 {
+                let Some(me) = game.participant_for(puuid) else {
+                    continue;
+                };
+                let bucket = if me.stats.win {
+                    &mut summary_winners
+                } else {
+                    &mut summary_losers
+                };
+                bucket.entry(game_id).or_default().insert(puuid.clone());
+                continue;
+            }
+
             let identity_puuids: HashMap<i64, String> = game
                 .participant_identities
                 .as_ref()
@@ -108,7 +130,30 @@ pub fn collect_team_matches(
         }
     }
 
+    for (game_id, winners) in summary_winners {
+        push_summary_group(&mut matches, &mut seen, game_id, winners);
+    }
+    for (game_id, losers) in summary_losers {
+        push_summary_group(&mut matches, &mut seen, game_id, losers);
+    }
+
     matches
+}
+
+fn push_summary_group(
+    matches: &mut Vec<(i64, Vec<String>)>,
+    seen: &mut HashSet<(i64, Vec<String>)>,
+    game_id: i64,
+    group: HashSet<String>,
+) {
+    if group.len() < 2 {
+        return;
+    }
+    let mut members: Vec<String> = group.into_iter().collect();
+    members.sort();
+    if seen.insert((game_id, members.clone())) {
+        matches.push((game_id, members));
+    }
 }
 
 /// 推断双方预组队，并汇总队伍数据。
@@ -492,5 +537,35 @@ mod tests {
         let message = format_premade_message(&empty, &empty, Some(100), Some(200));
         assert!(message.contains("纯路人局"));
         assert!(message.contains("[蓝方]"));
+    }
+
+    #[test]
+    fn groups_summary_winners_without_full_team_data() {
+        use std::collections::HashMap;
+
+        use crate::lcu::dto::MatchData;
+
+        fn summary(puuid: &str, win: bool) -> MatchData {
+            serde_json::from_value(json!({
+                "gameId": 1,
+                "gameDuration": 1800.0,
+                "participants": [
+                    { "participantId": 1, "teamId": 100, "puuid": puuid, "stats": { "win": win } }
+                ]
+            }))
+            .expect("摘要战绩应能解析")
+        }
+
+        let histories = HashMap::from([
+            ("a".to_owned(), vec![summary("a", true)]),
+            ("b".to_owned(), vec![summary("b", true)]),
+            ("c".to_owned(), vec![summary("c", false)]),
+        ]);
+
+        let matches = super::collect_team_matches(&histories);
+        assert!(
+            matches.iter().any(|(_, group)| group.len() == 2),
+            "两名胜者应被归为同队"
+        );
     }
 }

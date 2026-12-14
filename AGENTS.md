@@ -28,10 +28,12 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 - release 构建是 `windows_subsystem = "windows"`，没有自己的控制台，只能通过 `AttachConsole` 继承启动它的终端；要看日志就跑 debug 构建。
 - 战绩优先查 LCU 本地接口，为空或失败时回退 SGP（`src/lcu/api/match_history.rs`，国服走腾讯 `bgp` 域名），所以同一接口在不同区服/网络下返回不同。
 - 英雄胜率/梯度来自 `src/providers`：国服区服走 QQ101，外服走 OP.GG，按 `gameData.queue.gameMode` 选模式；海克斯大乱斗需配置 `champion_data_mode = "aram_mayhem"`，因为 LCU 不提供可靠的对局模式区分。
+- 海克斯三选一候选没有本地 LCU 接口，现有项目都靠屏幕 OCR 识别；本项目的 F2 面板只读取英雄强化统计，不读取当前候选。
 
 ## UI 细节
 
 - HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
+- HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F2 切换海克斯面板。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。
 

@@ -19,6 +19,15 @@ pub struct ViewModel {
     pub hud2_selected_slot: Option<usize>,
     /// 板凳席英雄 ID，与 HUD2 槽位一一对应。
     pub bench_champion_ids: Vec<i64>,
+    /// 板凳席槽位下方的强度/胜率标签，与 `bench_champion_ids` 对齐。
+    pub bench_labels: Vec<String>,
+
+    /// 海克斯强化面板是否显示。
+    pub augment_panel_visible: bool,
+    /// 海克斯强化面板标题。
+    pub augment_title: String,
+    /// 海克斯强化面板内容。
+    pub augment_lines: Vec<HudRow>,
 
     /// LCU 窗口坐标与缩放 (用于 HUD2 对齐)。
     pub lcu_rect: LcuRect,
@@ -52,12 +61,18 @@ pub enum HudRowKind {
     Premade,
     /// 空白分隔行。
     Info,
+    /// 上一局战绩行。
+    LastMatch,
     /// 我方评分区标题。
     MyTeamHeader,
     /// 敌方评分区标题。
     EnemyTeamHeader,
     /// 玩家评分行；`grade` 由 Prophet 评分给出。
     Score { enemy: bool, grade: Option<String> },
+    /// 选中英雄详情。
+    ChampionDetail,
+    /// 海克斯强化行。
+    Augment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

@@ -125,6 +125,7 @@ pub struct GameData {
     pub their_team: Vec<GameflowPlayer>,
     pub participants: Vec<GameflowPlayer>,
     pub local_player: Option<GameflowPlayer>,
+    pub player_champion_selections: Vec<GameflowPlayer>,
     pub queue: Option<GameQueue>,
 }
 
@@ -237,6 +238,45 @@ pub struct MatchData {
 }
 
 impl MatchData {
+    /// 按 `participantId` 返回玩家展示名（`gameName#tagLine` 优先）。
+    pub fn identity_name(&self, participant_id: i64) -> String {
+        let Some(identities) = self.participant_identities.as_ref() else {
+            return String::new();
+        };
+        let Some(identity) = identities
+            .iter()
+            .find(|identity| identity.participant_id == participant_id)
+        else {
+            return String::new();
+        };
+        let player = &identity.player;
+        if let Some(game_name) = player
+            .game_name
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            return player
+                .tag_line
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .map_or_else(
+                    || game_name.to_owned(),
+                    |tag_line| format!("{game_name}#{tag_line}"),
+                );
+        }
+        if let Some(name) = player
+            .summoner_name
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            return name.to_owned();
+        }
+        player
+            .puuid
+            .as_deref()
+            .map_or_else(String::new, |puuid| puuid[..8.min(puuid.len())].to_owned())
+    }
+
     /// 按 PUUID 找到自己的参与者（优先身份表，其次参与者自带的 `puuid`）。
     pub fn participant_for(&self, puuid: &str) -> Option<&MatchParticipant> {
         if let Some(identities) = self.participant_identities.as_ref() {
@@ -278,7 +318,31 @@ pub struct MatchParticipant {
     pub team_id: Option<i64>,
     pub puuid: Option<String>,
     pub champion_id: Option<i64>,
+    pub item0: Option<i64>,
+    pub item1: Option<i64>,
+    pub item2: Option<i64>,
+    pub item3: Option<i64>,
+    pub item4: Option<i64>,
+    pub item5: Option<i64>,
+    pub item6: Option<i64>,
     pub stats: ParticipantStats,
+}
+
+impl MatchParticipant {
+    /// 出装 ID；优先读取参与者顶层（SGP），否则回退到 `stats`（LCU）。
+    pub fn item_ids(&self) -> Vec<i64> {
+        let direct = [
+            self.item0, self.item1, self.item2, self.item3, self.item4, self.item5, self.item6,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|item| *item > 0)
+        .collect::<Vec<_>>();
+        if !direct.is_empty() {
+            return direct;
+        }
+        self.stats.item_ids()
+    }
 }
 
 /// 参与者身份。
@@ -294,6 +358,10 @@ pub struct ParticipantIdentity {
 #[serde(default, rename_all = "camelCase")]
 pub struct PlayerIdentity {
     pub puuid: Option<String>,
+    pub summoner_id: Option<i64>,
+    pub game_name: Option<String>,
+    pub tag_line: Option<String>,
+    pub summoner_name: Option<String>,
 }
 
 /// 对局统计。
@@ -311,4 +379,24 @@ pub struct ParticipantStats {
     pub neutral_minions_killed: f64,
     pub total_heal: f64,
     pub vision_score: f64,
+    pub item0: Option<i64>,
+    pub item1: Option<i64>,
+    pub item2: Option<i64>,
+    pub item3: Option<i64>,
+    pub item4: Option<i64>,
+    pub item5: Option<i64>,
+    pub item6: Option<i64>,
+}
+
+impl ParticipantStats {
+    /// 出装 ID（LCU 的 `stats.item0..6`）。
+    pub fn item_ids(&self) -> Vec<i64> {
+        [
+            self.item0, self.item1, self.item2, self.item3, self.item4, self.item5, self.item6,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|item| *item > 0)
+        .collect()
+    }
 }

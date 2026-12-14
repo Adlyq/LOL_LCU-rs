@@ -8,7 +8,7 @@ pub mod service;
 
 pub use error::ChampionDataError;
 pub use model::{
-    resolve_mode, resolve_source, AugmentStat, ChampionDataMode, ChampionDataSource, ChampionStat,
-    ResolvedMode, SourceKind,
+    resolve_mode, resolve_source, AugmentStat, ChampionAugmentStat, ChampionDataMode,
+    ChampionDataSource, ChampionStat, ResolvedMode, SourceKind,
 };
 pub use service::{ChampionDataService, ChampionDataSnapshot};

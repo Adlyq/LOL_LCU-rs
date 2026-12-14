@@ -94,6 +94,40 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
             y += theme::LINE_HEIGHT;
         }
 
+        // 海克斯强化面板（右侧）
+        if view_model.augment_panel_visible {
+            let panel_width = 360;
+            let panel_x = (window_width - panel_width - 20).max(x);
+            let mut panel_y = theme::HUD1_Y;
+            if !view_model.augment_title.is_empty() {
+                let old_font = SelectObject(memory_dc, font);
+                draw_optimized_stroked_text(
+                    memory_dc,
+                    &view_model.augment_title,
+                    panel_x,
+                    panel_y,
+                    theme::title(),
+                    outline_pen,
+                );
+                SelectObject(memory_dc, old_font);
+                panel_y += theme::TITLE_HEIGHT;
+            }
+            for row in &view_model.augment_lines {
+                let color = theme::row_color(&row.kind);
+                let old_font = SelectObject(memory_dc, font);
+                draw_optimized_stroked_text(
+                    memory_dc,
+                    &row.text,
+                    panel_x,
+                    panel_y,
+                    color,
+                    outline_pen,
+                );
+                SelectObject(memory_dc, old_font);
+                panel_y += theme::LINE_HEIGHT;
+            }
+        }
+
         // 后处理：将有像素的区域 Alpha 设为 255
         let pixels =
             slice::from_raw_parts_mut(surface.bits(), (window_width * window_height * 4) as usize);

@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use super::error::ChampionDataError;
-use super::model::{AugmentStat, ChampionStat, ResolvedMode};
+use super::model::{AugmentStat, ChampionAugmentStat, ChampionStat, ResolvedMode};
 
 const BASE_URL: &str = "https://mlol.qt.qq.com";
 const ALL_TIER: &str = "255";
@@ -57,6 +57,12 @@ struct RankedPayload {
 struct AugmentPayload {
     #[serde(default)]
     augmentlist: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChampionAugmentPayload {
+    #[serde(default)]
+    augment_json_irank: String,
 }
 
 async fn fetch_encoded(
@@ -188,6 +194,43 @@ fn parse_augments(result: &str) -> Result<Vec<AugmentStat>, ChampionDataError> {
         .collect())
 }
 
+fn parse_champion_augments(result: &str) -> Result<Vec<ChampionAugmentStat>, ChampionDataError> {
+    if result.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let payload: ChampionAugmentPayload = serde_json::from_str(result)?;
+    let mut augments = Vec::new();
+    for group in split_entries(&payload.augment_json_irank, '&') {
+        let Some((_quality, entries)) = group.split_once(':') else {
+            continue;
+        };
+        for row in split_entries(entries, '#') {
+            let fields: Vec<&str> = row.split('|').collect();
+            let Some(augment_id) = fields.get(2).and_then(|value| value.parse().ok()) else {
+                continue;
+            };
+            let grade = fields
+                .get(5)
+                .filter(|value| !value.is_empty() && **value != "-1")
+                .map(|value| (*value).to_owned());
+            augments.push(ChampionAugmentStat {
+                augment_id,
+                tier: None,
+                grade,
+                pick_rate: fields.get(4).and_then(|value| value.parse().ok()),
+            });
+        }
+    }
+    Ok(augments)
+}
+
+fn split_entries(value: &str, delimiter: char) -> Vec<&str> {
+    if value.is_empty() || value == "-1" {
+        return Vec::new();
+    }
+    value.split(delimiter).collect()
+}
+
 /// 拉取指定模式下的国服英雄数据。
 pub async fn fetch_champions(
     client: &reqwest::Client,
@@ -246,6 +289,21 @@ pub async fn fetch_augments(
     parse_augments(&result)
 }
 
+/// 拉取单个英雄的海克斯强化评级。
+pub async fn fetch_champion_augments(
+    client: &reqwest::Client,
+    champion_id: i64,
+) -> Result<Vec<ChampionAugmentStat>, ChampionDataError> {
+    let champion_id = champion_id.to_string();
+    let result = fetch_encoded(
+        client,
+        "/go/battle_info/odp_proxy/fuwen_hero_rank",
+        &[("championid", champion_id.as_str())],
+    )
+    .await?;
+    parse_champion_augments(&result)
+}
+
 /// QQ101 快照日期：中国时区的前一天，格式 `YYYYMMDD`。
 pub fn china_date_yesterday() -> String {
     let seconds = SystemTime::now()
@@ -276,7 +334,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_days, parse_augments, parse_dated_champions, parse_ranked_champions};
+    use super::{
+        civil_from_days, parse_augments, parse_champion_augments, parse_dated_champions,
+        parse_ranked_champions,
+    };
 
     #[test]
     fn civil_date_matches_epoch() {
@@ -313,6 +374,16 @@ mod tests {
         assert_eq!(augments[0].augment_id, 1001);
         assert_eq!(augments[0].tier, Some(1));
         assert_eq!(augments[0].win_rate, Some(0.52));
+    }
+
+    #[test]
+    fn parses_champion_augment_grades() {
+        let result = r#"{"augment_json_irank":"255:1|4|2062|255|0.1545|S#2|4|3075|255|0.1516|S#3|4|1004|255|0.1348|S"}"#;
+        let augments = parse_champion_augments(result).expect("应能解析英雄强化");
+        assert_eq!(augments.len(), 3);
+        assert_eq!(augments[0].augment_id, 2062);
+        assert_eq!(augments[0].grade.as_deref(), Some("S"));
+        assert_eq!(augments[0].pick_rate, Some(0.1545));
     }
 
     #[test]

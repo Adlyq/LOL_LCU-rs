@@ -62,6 +62,15 @@ pub struct AugmentStat {
     pub win_rank: Option<i64>,
 }
 
+/// 单个英雄的海克斯强化数据。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChampionAugmentStat {
+    pub augment_id: i64,
+    pub tier: Option<i64>,
+    pub grade: Option<String>,
+    pub pick_rate: Option<f64>,
+}
+
 /// 是否国服区服。
 pub fn is_china_region(region: &str) -> bool {
     let region = region.to_lowercase();

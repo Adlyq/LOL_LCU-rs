@@ -4,16 +4,17 @@ use std::{ptr, slice};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetDC, GetStockObject, ReleaseDC, RoundRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
-    BLENDFUNCTION, NULL_BRUSH,
+    GetDC, GetStockObject, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextAlign,
+    SetTextColor, TextOutW, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, NULL_BRUSH, TA_CENTER,
+    TA_LEFT, TA_TOP, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, GetWindowRect, UpdateLayeredWindow, GWLP_USERDATA, HTCLIENT,
     HTTRANSPARENT, ULW_ALPHA, WM_LBUTTONDOWN, WM_NCHITTEST,
 };
 
-use crate::win::events;
 use crate::win::overlay::WindowState;
+use crate::win::{events, theme, winapi};
 use lol_lcu_core::app::event::AppEvent;
 
 // 布局常量 (1920x1080 模板)
@@ -26,13 +27,14 @@ const SLOT_SIZE: f64 = 74.0;
 const SLOT_GAP: f64 = 14.2;
 const SLOTS_PADDING_H: f64 = 3.0;
 const SLOTS_PADDING_V: f64 = 3.0;
+const BENCH_LABEL_H: f64 = 18.0;
 const BENCH_SLOT_COUNT: usize = 10;
 const BENCH_L: f64 = SLOT_START_X - SLOTS_PADDING_H;
 const BENCH_T: f64 = SLOT_START_Y - SLOTS_PADDING_V;
 const BENCH_W: f64 = SLOT_SIZE * BENCH_SLOT_COUNT as f64
     + SLOT_GAP * (BENCH_SLOT_COUNT as f64 - 1.0)
     + SLOTS_PADDING_H * 2.0;
-const BENCH_H: f64 = SLOT_SIZE + SLOTS_PADDING_V * 2.0;
+const BENCH_H: f64 = SLOT_SIZE + SLOTS_PADDING_V * 2.0 + BENCH_LABEL_H;
 const BENCH_R: f64 = BENCH_L + BENCH_W;
 const BENCH_B: f64 = BENCH_T + BENCH_H;
 
@@ -315,6 +317,38 @@ pub unsafe fn paint_bench(hwnd: HWND, state: &mut WindowState) {
 
             SelectObject(memory_dc, old_pen);
             SelectObject(memory_dc, old_brush);
+
+            SetBkMode(memory_dc, TRANSPARENT);
+            SetTextColor(memory_dc, theme::bench_label());
+            let old_font = SelectObject(memory_dc, renderer.bench_font());
+            SetTextAlign(memory_dc, TA_CENTER | TA_TOP);
+            for (index, label) in view_model
+                .bench_labels
+                .iter()
+                .enumerate()
+                .take(BENCH_SLOT_COUNT)
+            {
+                if label.is_empty() {
+                    continue;
+                }
+                let full_slot_rect = get_slot_rect(index, full_container, lcu_width, lcu_height);
+                let slot_rect = FloatRect {
+                    x: full_slot_rect.x - full_container.x,
+                    y: full_slot_rect.y - full_container.y,
+                    width: full_slot_rect.width,
+                    height: full_slot_rect.height,
+                };
+                let wide = winapi::to_wide(label);
+                let text = &wide[..wide.len() - 1];
+                let center_x = (slot_rect.x + slot_rect.width / 2.0) as i32;
+                let label_y = (slot_rect.bottom() + 1.0) as i32;
+                SetTextColor(memory_dc, theme::outline());
+                let _ = TextOutW(memory_dc, center_x + 1, label_y + 1, text);
+                SetTextColor(memory_dc, theme::bench_label());
+                let _ = TextOutW(memory_dc, center_x, label_y, text);
+            }
+            SetTextAlign(memory_dc, TA_LEFT | TA_TOP);
+            SelectObject(memory_dc, old_font);
         }
 
         let destination_point = POINT {

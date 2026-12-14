@@ -95,6 +95,12 @@ impl ScoutService {
         }
 
         let champion_snapshot = self.champion_snapshot(&options, game_mode.as_deref()).await;
+        if let Some(snapshot) = &champion_snapshot {
+            let _ = self
+                .event_tx
+                .send(AppEvent::ChampionData(snapshot.clone()))
+                .await;
+        }
         if token.is_cancelled() {
             return;
         }
@@ -256,24 +262,29 @@ async fn hydrate_history(
     let mut hydrated = Vec::with_capacity(games.len());
 
     for game in games {
-        if game.stats_for(puuid).is_some() || budget == 0 {
+        if has_full_team(&game, puuid) {
             hydrated.push(game);
             continue;
         }
+        if budget == 0 {
+            continue;
+        }
         let Some(game_id) = game.game_id else {
-            hydrated.push(game);
             continue;
         };
-        match repository.game(api, game_id).await {
-            Ok(detail) => {
+        if let Ok(detail) = repository.game(api, game_id).await {
+            if has_full_team(&detail, puuid) {
                 hydrated.push(detail);
                 budget -= 1;
             }
-            Err(_) => hydrated.push(game),
         }
     }
 
     hydrated
+}
+
+fn has_full_team(game: &MatchData, puuid: &str) -> bool {
+    game.participants.len() > 1 && game.stats_for(puuid).is_some()
 }
 
 fn score_line(
@@ -283,7 +294,8 @@ fn score_line(
 ) -> (String, Option<String>) {
     let grade = player_analysis::grade_name(analysis.akari.total);
     let mut content = format!(
-        "{grade} {name} 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
+        "{grade} {name} {}局 评分:{:.1} KDA:{:.1} 胜率:{:.0}% 伤转:{:.0}%",
+        analysis.count,
         analysis.akari.total,
         analysis.avg_kda,
         analysis.win_rate * 100.0,

@@ -1,7 +1,12 @@
 //! 事件总线：所有输入统一转成 `AppEvent` 交给 `MainLoop`。
 
+use std::sync::Arc;
+
+use crate::app::viewmodel::HudRow;
 use crate::lcu::api::LcuClient;
 use crate::lcu::dto::LcuNotification;
+use crate::providers::champion_data::ChampionDataSnapshot;
+use crate::providers::static_data::StaticData;
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -26,6 +31,9 @@ pub enum AppEvent {
     /// 全局快捷键 F1。
     HotKeyF1,
 
+    /// 全局快捷键 F2。
+    HotKeyF2,
+
     /// 定时器到期。
     TimerFired { id: TimerId, generation: u64 },
 
@@ -35,6 +43,25 @@ pub enum AppEvent {
         content: String,
         grade: Option<String>,
         target: ScoutTarget,
+    },
+
+    /// 上一局战绩面板内容。
+    LastMatch { title: String, lines: Vec<HudRow> },
+
+    /// 当前对局的英雄数据快照。
+    ChampionData(Arc<ChampionDataSnapshot>),
+
+    /// 静态名称表加载完成。
+    StaticData(Arc<StaticData>),
+
+    /// 当前对局信息（本地英雄 ID）。
+    GameSession { champion_id: Option<i64> },
+
+    /// 海克斯强化面板内容。
+    AugmentData {
+        champion_id: i64,
+        title: String,
+        lines: Vec<HudRow>,
     },
 
     /// 窗口比例/位置更新。
@@ -53,8 +80,6 @@ pub enum AppEvent {
 /// 需要投递到主循环的命名定时器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerId {
-    /// 隐藏 HUD1。
-    HideHud,
     /// 自动接受就绪检查。
     AcceptReadyCheck,
     /// 结算阶段自动返回房间。

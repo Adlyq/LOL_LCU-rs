@@ -21,6 +21,11 @@ pub fn bench_slot() -> COLORREF {
     base::rgb(160, 160, 160)
 }
 
+/// HUD2 槽位标签颜色。
+pub fn bench_label() -> COLORREF {
+    base::rgb(200, 220, 255)
+}
+
 /// HUD1 标题颜色。
 pub fn title() -> COLORREF {
     base::rgb(0, 255, 0)
@@ -32,6 +37,9 @@ pub fn row_color(kind: &HudRowKind) -> COLORREF {
         HudRowKind::MyTeamHeader => base::rgb(100, 149, 237),
         HudRowKind::EnemyTeamHeader => base::rgb(255, 69, 0),
         HudRowKind::Premade | HudRowKind::Info => base::rgb(200, 200, 200),
+        HudRowKind::LastMatch => base::rgb(210, 210, 210),
+        HudRowKind::ChampionDetail => base::rgb(255, 215, 0),
+        HudRowKind::Augment => base::rgb(160, 220, 255),
         HudRowKind::Score { grade, .. } => score_color(grade.as_deref()),
     }
 }
@@ -47,6 +55,8 @@ fn score_color(grade: Option<&str>) -> COLORREF {
     }
 }
 
+/// HUD2 槽位标签字号。
+pub const BENCH_FONT_SIZE: i32 = 14;
 /// HUD1 标题字号。
 pub const TITLE_FONT_SIZE: i32 = 22;
 /// HUD1 评分行字号。
