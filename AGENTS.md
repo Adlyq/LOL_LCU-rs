@@ -41,8 +41,10 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 ```bash
 cargo +nightly fmt --check                                      # rustfmt.toml，部分选项仅 nightly
 cargo clippy --target x86_64-pc-windows-gnu -- -D warnings      # Cargo.toml [lints.*] + clippy.toml
+cargo clippy --release --target x86_64-pc-windows-gnu -- -D warnings   # 检查 release 专属分支
 ```
 
+- 风格依据：[Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html)；工具配置参考 [Google-Rust-Style-Guide](https://github.com/DaniAkash/Google-Rust-Style-Guide)（未启用其 cargo-deny 部分）。
 - 例外只能写成 `#[expect(clippy::lint, reason = "…")]`，不要裸 `#[allow]`，也不要改 lint 配置来消警告。
 - 工具查不到的约定：跨模块函数调用写成 `module::function()`，类型不加模块前缀；不用 glob 导入；每个模块顶部写 `//!`；`unsafe` 块必须有 `// SAFETY:`；必须 panic 时用 `expect` 写明原因；避免元组返回，用具名结构体。
 - `Arc` 在 `src/main.rs` 记录了一次 crate 级例外（跨 tokio 任务与 UI 线程共享状态）；新增共享所有权前先确认没有更简单的所有权结构。
