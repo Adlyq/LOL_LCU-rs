@@ -129,20 +129,37 @@ pub unsafe fn paint_hud(hwnd: HWND, state: &mut WindowState) {
                 }
             }
 
-            if !view_model.score_sections.is_empty() {
+            if !view_model.score_sections.is_empty() || view_model.score_notice.is_some() {
                 y += view_model.hud_style.line_height / 2;
-                paint_score_sections(
-                    memory_dc,
-                    pixels,
-                    window_width,
-                    window_height,
-                    x,
-                    y,
-                    &view_model.score_sections,
-                    &view_model.hud_style,
-                    prophet_font,
-                    outline_pen,
-                );
+                if let Some(notice) = &view_model.score_notice {
+                    let old_font = SelectObject(memory_dc, font);
+                    draw_cell(
+                        memory_dc,
+                        notice,
+                        x,
+                        y,
+                        (window_width - x - 20).max(120),
+                        CellAlign::Left,
+                        theme::color([255, 150, 90]),
+                        outline_pen,
+                    );
+                    SelectObject(memory_dc, old_font);
+                    y += view_model.hud_style.line_height;
+                }
+                if !view_model.score_sections.is_empty() {
+                    paint_score_sections(
+                        memory_dc,
+                        pixels,
+                        window_width,
+                        window_height,
+                        x,
+                        y,
+                        &view_model.score_sections,
+                        &view_model.hud_style,
+                        prophet_font,
+                        outline_pen,
+                    );
+                }
             }
         }
 
@@ -441,6 +458,20 @@ fn paint_score_sections(
                         ICON_SIZE,
                         icon,
                     );
+                }
+                if row.failed {
+                    draw_cell(
+                        hdc,
+                        "加载失败",
+                        x + name_text_x,
+                        y,
+                        (tier_x + TIER_W - name_text_x).max(120),
+                        CellAlign::Left,
+                        theme::color([255, 120, 96]),
+                        pen,
+                    );
+                    y += row_height;
+                    continue;
                 }
                 if has_names {
                     let name = if row.name == row.champion_name {

@@ -225,6 +225,8 @@ pub struct ViewModel {
     pub augment_table: Option<AugmentTable>,
     /// 海克斯强化面板状态/占位文本。
     pub augment_lines: Vec<HudRow>,
+    /// 评分表状态提示（加载中 / 加载失败）。
+    pub score_notice: Option<String>,
 
     /// LCU 窗口坐标与缩放 (用于 HUD2 对齐)。
     pub lcu_rect: LcuRect,
@@ -288,6 +290,34 @@ pub struct ScoreRow {
     pub damage_gold_efficiency: Option<f64>,
     pub champion_win_rate: Option<f64>,
     pub champion_tier: Option<i64>,
+    pub failed: bool,
+}
+
+impl ScoreRow {
+    /// 占位行：尚未拿到战绩。
+    pub fn pending(name: &str, champion_id: i64, champion_name: String) -> Self {
+        Self {
+            name: name.to_owned(),
+            champion_id,
+            champion_name,
+            champion_icon: None,
+            score: None,
+            kda: None,
+            win_rate: None,
+            damage_gold_efficiency: None,
+            champion_win_rate: None,
+            champion_tier: None,
+            failed: false,
+        }
+    }
+
+    /// 加载失败行。
+    pub fn failed(name: &str, champion_id: i64, champion_name: String) -> Self {
+        Self {
+            failed: true,
+            ..Self::pending(name, champion_id, champion_name)
+        }
+    }
 }
 
 /// 海克斯强化品质。

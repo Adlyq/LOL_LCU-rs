@@ -79,6 +79,12 @@ pub enum AppEvent {
         snapshot: Arc<ChampionDataSnapshot>,
     },
 
+    /// 评分表相关提示（英雄数据失败等）。
+    ScoutNotice {
+        generation: u64,
+        message: Option<String>,
+    },
+
     /// 静态名称表加载完成。
     StaticData(Arc<StaticData>),
 

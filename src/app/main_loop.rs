@@ -73,6 +73,7 @@ pub struct MainLoop {
     last_match_loaded: bool,
     last_match_generation: u64,
     scout_generation: u64,
+    scout_error: Option<String>,
     #[cfg(debug_assertions)]
     last_match_data: Option<last_match::LastMatchData>,
     #[cfg(debug_assertions)]
@@ -154,6 +155,7 @@ impl MainLoop {
             last_match_loaded: false,
             last_match_generation: 0,
             scout_generation: 0,
+            scout_error: None,
             #[cfg(debug_assertions)]
             last_match_data: None,
             #[cfg(debug_assertions)]
@@ -266,6 +268,7 @@ impl MainLoop {
                     view_model.hud1_title = "等待 LCU 连接...".to_string();
                     view_model.hud1_lines.clear();
                     view_model.score_sections.clear();
+                    view_model.score_notice = None;
                     view_model.last_match_panel = None;
                     view_model.hud2_selected_slot = None;
                     view_model.bench_champion_ids.clear();
@@ -373,6 +376,16 @@ impl MainLoop {
                     view_model.last_match_panel = Some(panel);
                     self.send_vm(view_model);
                 }
+                AppEvent::ScoutNotice {
+                    generation,
+                    message,
+                } => {
+                    if generation != self.scout_generation {
+                        return;
+                    }
+                    self.scout_error = message;
+                    self.rebuild_hud();
+                }
                 AppEvent::ChampionData {
                     generation,
                     snapshot,
@@ -477,6 +490,7 @@ impl MainLoop {
         self.premade_rows.clear();
         self.my_scores.clear();
         self.their_scores.clear();
+        self.scout_error = None;
     }
 
     fn stop_scout(&mut self) {
@@ -522,6 +536,7 @@ impl MainLoop {
         );
         let mut view_model = self.view_model_tx.borrow().clone();
         view_model.current_phase = phase.clone();
+        view_model.score_notice = None;
 
         if !matches!(
             phase.as_str(),
@@ -610,23 +625,16 @@ impl MainLoop {
             view_model.hud1_visible = true;
         }
 
+        let mut should_start_ingame_scout = false;
         if phase == gameflow::IN_PROGRESS || phase == gameflow::GAME_START {
-            let (should_analyze, first_ingame_analysis) = {
+            let should_analyze = {
                 let mut state = self.state.lock();
                 let first = !state.premade_ingame_done;
                 state.premade_ingame_done = true;
                 let missing_scores = self.my_scores.is_empty() || self.their_scores.is_empty();
-                (
-                    first || (phase == gameflow::IN_PROGRESS && missing_scores),
-                    first,
-                )
+                first || (phase == gameflow::IN_PROGRESS && missing_scores)
             };
-            if should_analyze {
-                if !first_ingame_analysis {
-                    self.reset_scout_results();
-                }
-                self.start_ingame_scout().await;
-            }
+            should_start_ingame_scout = should_analyze;
             view_model.hud1_visible = phase == gameflow::GAME_START;
         } else if phase == gameflow::PRE_END_OF_GAME || phase == gameflow::END_OF_GAME {
             self.handle_end_of_game().await;
@@ -648,6 +656,9 @@ impl MainLoop {
         self.apply_auto_gameflow_timers(&phase);
 
         self.send_vm(view_model);
+        if should_start_ingame_scout {
+            self.start_ingame_scout().await;
+        }
     }
 
     /// 按 Akari 的阶段延时表调度自动返回房间与自动重连。
@@ -832,6 +843,7 @@ impl MainLoop {
                 if is_disabled {
                     view_model.hud1_lines.clear();
                     view_model.score_sections.clear();
+                    view_model.score_notice = None;
                 }
                 self.send_vm(view_model);
             }
@@ -937,6 +949,7 @@ impl MainLoop {
         view_model.hud1_visible = !matches!(phase, P::InProgress | P::Reconnect);
         view_model.hud1_lines.clear();
         view_model.score_sections.clear();
+        view_model.score_notice = None;
         view_model.last_match_panel = None;
         view_model.augment_panel_visible = false;
         view_model.augment_table = None;
@@ -1136,77 +1149,125 @@ impl MainLoop {
                 },
             )
         };
-        if enabled {
-            let Some(api) = self.api.clone() else {
-                return;
-            };
-            self.stop_scout();
-            let generation = self.scout_generation;
-            let token = CancellationToken::new();
-            self.scout_token = Some(token.clone());
+        if !enabled {
+            return;
+        }
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        let Some((snapshot, game_mode, local_champion_id)) = self.fetch_ingame_snapshot(&api).await
+        else {
+            warn!("未能获取对局阵容，跳过战绩分析");
+            if self.my_scores.is_empty() && self.their_scores.is_empty() {
+                self.scout_error = Some("未获取到对局阵容，战绩加载失败".to_owned());
+                self.rebuild_hud();
+            }
+            return;
+        };
+        if let Some(champion_id) = local_champion_id {
+            self.set_current_champion(Some(champion_id));
+        }
 
-            let scout_api = api;
-            let scout_event_sender = self.event_tx.clone();
-            let champion_data = self.champion_data.clone();
-            let match_repository = self.match_repository.clone();
-            let static_data = self.static_data.clone();
-            let icon_service = self.icon_service.clone();
-            self.tasks.spawn(async move {
-                if let Ok(session) = scout_api.get_gameflow_session().await {
-                    let game_mode = session
-                        .data()
-                        .queue
-                        .as_ref()
-                        .and_then(|queue| queue.game_mode.clone());
-                    let summoner = scout_api.get_current_summoner().await.unwrap_or_default();
-                    let my_puuid = summoner
-                        .get("puuid")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_owned();
-                    let local_champion_id = session
-                        .data()
-                        .local_player
-                        .as_ref()
-                        .and_then(|player| player.champion_id)
-                        .or_else(|| {
-                            session
-                                .data()
-                                .player_champion_selections
-                                .iter()
-                                .find(|player| player.puuid.as_deref() == Some(my_puuid.as_str()))
-                                .and_then(|player| player.champion_id)
-                        });
-                    let _ = scout_event_sender
-                        .send(AppEvent::GameSession {
-                            champion_id: local_champion_id,
-                        })
-                        .await;
-                    let champion_names = scout_api
-                        .get_champion_id_name_map()
-                        .await
-                        .unwrap_or_default();
-                    let snapshot = premade::extract_teams_from_gameflow_session(
-                        &session,
-                        &my_puuid,
-                        &champion_names,
-                    );
+        self.stop_scout();
+        self.reset_scout_results();
+        self.insert_placeholders(&snapshot);
+        self.rebuild_hud();
 
-                    if !snapshot.my_team.is_empty() {
-                        let scout = ScoutService::new(
-                            scout_api,
-                            scout_event_sender,
-                            champion_data,
-                            match_repository,
-                            static_data,
-                            icon_service,
-                        );
-                        scout
-                            .execute_full_scout(snapshot, options, game_mode, token, generation)
-                            .await;
-                    }
+        let generation = self.scout_generation;
+        let token = CancellationToken::new();
+        self.scout_token = Some(token.clone());
+        let event_tx = self.event_tx.clone();
+        let champion_data = self.champion_data.clone();
+        let repository = self.match_repository.clone();
+        let static_data = self.static_data.clone();
+        let icons = self.icon_service.clone();
+        self.tasks.spawn(async move {
+            let scout =
+                ScoutService::new(api, event_tx, champion_data, repository, static_data, icons);
+            scout
+                .execute_full_scout(snapshot, options, game_mode, token, generation)
+                .await;
+        });
+    }
+
+    async fn fetch_ingame_snapshot(
+        &self,
+        api: &LcuClient,
+    ) -> Option<(premade::TeamSnapshot, Option<String>, Option<i64>)> {
+        for attempt in 0..3 {
+            if let Ok(session) = api.get_gameflow_session().await {
+                let game_mode = session
+                    .data()
+                    .queue
+                    .as_ref()
+                    .and_then(|queue| queue.game_mode.clone());
+                let summoner = api.get_current_summoner().await.unwrap_or_default();
+                let my_puuid = summoner
+                    .get("puuid")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let local_champion_id = session
+                    .data()
+                    .local_player
+                    .as_ref()
+                    .and_then(|player| player.champion_id)
+                    .or_else(|| {
+                        session
+                            .data()
+                            .player_champion_selections
+                            .iter()
+                            .find(|player| player.puuid.as_deref() == Some(my_puuid.as_str()))
+                            .and_then(|player| player.champion_id)
+                    });
+                let champion_names = api.get_champion_id_name_map().await.unwrap_or_default();
+                let snapshot = premade::extract_teams_from_gameflow_session(
+                    &session,
+                    &my_puuid,
+                    &champion_names,
+                );
+                if !snapshot.my_team.is_empty() {
+                    return Some((snapshot, game_mode, local_champion_id));
                 }
+            }
+            if attempt < 2 {
+                sleep(Duration::from_millis(300)).await;
+            }
+        }
+        None
+    }
+
+    fn insert_placeholders(&mut self, snapshot: &premade::TeamSnapshot) {
+        let names = self.static_data_cache.clone();
+        for player in &snapshot.my_team {
+            let champion_name = player.champion_id.map_or_else(String::new, |champion_id| {
+                names.as_ref().map_or_else(String::new, |data| {
+                    data.champion_name(champion_id).to_owned()
+                })
             });
+            self.my_scores.insert(
+                player.puuid.clone(),
+                ScoreRow::pending(
+                    &player.display_name,
+                    player.champion_id.unwrap_or(0),
+                    champion_name,
+                ),
+            );
+        }
+        for player in &snapshot.their_team {
+            let champion_name = player.champion_id.map_or_else(String::new, |champion_id| {
+                names.as_ref().map_or_else(String::new, |data| {
+                    data.champion_name(champion_id).to_owned()
+                })
+            });
+            self.their_scores.insert(
+                player.puuid.clone(),
+                ScoreRow::pending(
+                    &player.display_name,
+                    player.champion_id.unwrap_or(0),
+                    champion_name,
+                ),
+            );
         }
     }
 
@@ -1606,11 +1667,42 @@ impl MainLoop {
             sections.push(ScoreSection { enemy: true, rows });
         }
 
+        let in_game = matches!(
+            phase.as_str(),
+            gameflow::CHAMP_SELECT
+                | gameflow::GAME_START
+                | gameflow::IN_PROGRESS
+                | gameflow::RECONNECT
+        );
+        let notice = if in_game {
+            let mut failed = 0usize;
+            let mut pending = 0usize;
+            for row in self.my_scores.values().chain(self.their_scores.values()) {
+                if row.failed {
+                    failed += 1;
+                } else if row.score.is_none() {
+                    pending += 1;
+                }
+            }
+            if failed > 0 {
+                Some(format!("{failed} 名玩家战绩加载失败"))
+            } else if let Some(error) = &self.scout_error {
+                Some(error.clone())
+            } else if pending > 0 {
+                Some(format!("战绩加载中…（剩余 {pending} 人）"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut view_model = self.view_model_tx.borrow().clone();
         if !is_lobby {
             view_model.hud1_lines = rows;
         }
         view_model.score_sections = sections;
+        view_model.score_notice = notice;
         view_model.bench_labels = self.bench_labels(&view_model.bench_champion_ids);
         self.send_vm(view_model);
     }
@@ -1620,6 +1712,7 @@ impl MainLoop {
             return;
         }
         self.current_champion_id = champion_id;
+        self.augment_generation = self.augment_generation.wrapping_add(1);
         self.augment_rarity = None;
         let mut view_model = self.view_model_tx.borrow().clone();
         view_model.augment_table = None;

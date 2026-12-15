@@ -3,8 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -23,6 +26,7 @@ use crate::providers::champion_data::{
 use crate::providers::static_data::StaticDataService;
 
 const DETAIL_FETCH_LIMIT: usize = 8;
+const HISTORY_RETRY_DELAY: Duration = Duration::from_millis(700);
 
 /// 单个玩家的战绩与分析结果。
 type PlayerScoutResult = (String, Option<(Vec<MatchData>, PlayerAnalysis)>);
@@ -100,7 +104,7 @@ impl ScoutService {
                         data.champion_name(champion_id).to_owned()
                     })
                 });
-                let row = placeholder_row(
+                let row = ScoreRow::pending(
                     &player.display_name,
                     player.champion_id.unwrap_or(0),
                     champion_name,
@@ -158,13 +162,56 @@ impl ScoutService {
                     if token.is_cancelled() {
                         return (puuid, None);
                     }
-                    let history = match repository.history(&api, &puuid, count).await {
+                    let champion_name = champion_id.map_or_else(String::new, |champion_id| {
+                        names.as_ref().map_or_else(String::new, |data| {
+                            data.champion_name(champion_id).to_owned()
+                        })
+                    });
+                    let send_failed = |event_tx: mpsc::Sender<AppEvent>,
+                                       puuid: String,
+                                       display_name: String,
+                                       champion_name: String,
+                                       champion_id: Option<i64>,
+                                       target: ScoutTarget| async move {
+                        let row = ScoreRow::failed(
+                            &display_name,
+                            champion_id.unwrap_or(0),
+                            champion_name,
+                        );
+                        let _ = event_tx
+                            .send(AppEvent::ScoutScore {
+                                generation,
+                                puuid,
+                                row,
+                                target,
+                            })
+                            .await;
+                    };
+                    let mut history = repository.history(&api, &puuid, count).await;
+                    if history.is_err() && !token.is_cancelled() {
+                        sleep(HISTORY_RETRY_DELAY).await;
+                        if !token.is_cancelled() {
+                            history = repository.history(&api, &puuid, count).await;
+                        }
+                    }
+                    let history = match history {
                         Ok(games) => games,
                         Err(error) => {
                             warn!(
                                 "PUUID={} 战绩拉取失败: {error}",
                                 &puuid[..8.min(puuid.len())]
                             );
+                            if !token.is_cancelled() {
+                                send_failed(
+                                    event_tx,
+                                    puuid.clone(),
+                                    display_name,
+                                    champion_name,
+                                    champion_id,
+                                    target,
+                                )
+                                .await;
+                            }
                             return (puuid, None);
                         }
                     };
@@ -173,13 +220,18 @@ impl ScoutService {
                         return (puuid, None);
                     }
                     let Some(analysis) = player_analysis::analyze_player(&puuid, &hydrated) else {
+                        warn!("{} 无有效战绩", display_name);
+                        send_failed(
+                            event_tx,
+                            puuid.clone(),
+                            display_name,
+                            champion_name,
+                            champion_id,
+                            target,
+                        )
+                        .await;
                         return (puuid, None);
                     };
-                    let champion_name = champion_id.map_or_else(String::new, |champion_id| {
-                        names.as_ref().map_or_else(String::new, |data| {
-                            data.champion_name(champion_id).to_owned()
-                        })
-                    });
                     let champion_icon = match champion_id {
                         Some(champion_id) => icons
                             .champion(&api, &static_data_service, champion_id)
@@ -218,6 +270,21 @@ impl ScoutService {
                 .send(AppEvent::ChampionData {
                     generation,
                     snapshot: snapshot.clone(),
+                })
+                .await;
+            let _ = self
+                .event_tx
+                .send(AppEvent::ScoutNotice {
+                    generation,
+                    message: None,
+                })
+                .await;
+        } else if options.champion_data_enabled {
+            let _ = self
+                .event_tx
+                .send(AppEvent::ScoutNotice {
+                    generation,
+                    message: Some("英雄数据加载失败".to_owned()),
                 })
                 .await;
         }
@@ -279,6 +346,20 @@ impl ScoutService {
                     generation,
                     puuid: "TEAM_PREMADE".to_string(),
                     rows: premade_rows,
+                    target: ScoutTarget::Premade,
+                })
+                .await;
+        } else {
+            let _ = self
+                .event_tx
+                .send(AppEvent::ScoutResult {
+                    generation,
+                    puuid: "TEAM_PREMADE".to_string(),
+                    rows: vec![HudRow {
+                        text: "组黑分析失败（无有效战绩）".to_owned(),
+                        kind: HudRowKind::Premade,
+                        icons: Vec::new(),
+                    }],
                     target: ScoutTarget::Premade,
                 })
                 .await;
@@ -345,21 +426,6 @@ fn has_full_team(game: &MatchData, puuid: &str) -> bool {
     game.participants.len() > 1 && game.stats_for(puuid).is_some()
 }
 
-fn placeholder_row(name: &str, champion_id: i64, champion_name: String) -> ScoreRow {
-    ScoreRow {
-        name: name.to_owned(),
-        champion_id,
-        champion_name,
-        champion_icon: None,
-        score: None,
-        kda: None,
-        win_rate: None,
-        damage_gold_efficiency: None,
-        champion_win_rate: None,
-        champion_tier: None,
-    }
-}
-
 fn score_row(
     name: &str,
     champion_id: i64,
@@ -378,5 +444,6 @@ fn score_row(
         damage_gold_efficiency: Some(analysis.avg_damage_gold_efficiency),
         champion_win_rate: None,
         champion_tier: None,
+        failed: false,
     }
 }
