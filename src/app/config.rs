@@ -88,7 +88,8 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    fn config_path() -> PathBuf {
+    /// 配置文件路径（`%APPDATA%\lol-lcu\config.toml`）。
+    pub fn config_path() -> PathBuf {
         let app_data = env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
         PathBuf::from(app_data).join("lol-lcu").join("config.toml")
     }

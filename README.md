@@ -15,7 +15,7 @@
 - **英雄胜率/梯度**：按当前模式拉取 QQ101（国服）或 OP.GG（外服）的英雄数据，叠加到 HUD 评分行与板凳席；海克斯强化由 F6/F7/F8 面板展示。
 - **托盘菜单**：找回遗忘战利品（扫描 `REWARD_*` / `CHEST_*`，弹窗确认后一键领取）、退出结算页面、热重载客户端、修复窗口比例、各功能开关、退出程序。
 - **调试阶段模拟（仅 debug 构建）**：托盘「调试：模拟阶段」用上一局数据切换 None/Lobby/Matchmaking/ReadyCheck/ChampSelect/GameStart/InProgress/Reconnect/WaitingForStats/PreEndOfGame/EndOfGame/TerminatedInError，复现各阶段 HUD，无需真的开一局。
-- **HUD 可配置**：右键菜单可调整标题/评分/行高/板凳字号与配色（经典/高对比/柔和），以及各功能开关；设置写入 `%APPDATA%\lol-lcu\config.toml`。
+- **HUD 可配置**：右键菜单可调整标题/评分/行高/板凳字号与配色（经典/高对比/柔和），以及各功能开关；设置写入 `%APPDATA%\lol-lcu\config.toml`，托盘菜单可直接打开配置文件。
 - **后台维护**：每 1.5 秒校正 LCU 窗口缩放；每 5 分钟检查 `LeagueClientUx` 内存，超阈值且处于安全阶段时热重载（30 分钟冷却）。
 - **启动即同步**：启动后主动拉取当前游戏阶段，无需等待状态变化。
 - **增量加载**：上一局面板先出表格再按玩家补图标，评分表先显示名单占位、每人加载完即更新；未到达的数据用 `-` 占位。

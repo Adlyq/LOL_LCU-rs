@@ -7,14 +7,15 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, LoadIconW, LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
     GWLP_USERDATA, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_CONTEXTMENU, WM_NULL, WM_RBUTTONUP, WM_USER,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_NULL, WM_RBUTTONUP, WM_USER,
 };
 
 use crate::win::overlay::WindowState;
@@ -32,6 +33,7 @@ pub const ID_RELOAD_UX: usize = 1002;
 pub const ID_PLAY_AGAIN: usize = 1003;
 pub const ID_FIND_LOOT: usize = 1004;
 pub const ID_FIX_WINDOW: usize = 1005;
+pub const ID_OPEN_CONFIG: usize = 1006;
 
 pub const ID_AUTO_ACCEPT: usize = 2001;
 pub const ID_AUTO_HONOR: usize = 2002;
@@ -142,6 +144,12 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
             MF_STRING,
             ID_RELOAD_UX,
             PCWSTR(winapi::to_wide("热重载客户端").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_OPEN_CONFIG,
+            PCWSTR(winapi::to_wide("打开配置文件").as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -321,6 +329,9 @@ fn handle_menu_command(state: &WindowState, id: usize) {
         ID_PLAY_AGAIN => {
             events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::PlayAgain));
         }
+        ID_OPEN_CONFIG => {
+            open_config_file();
+        }
         ID_RELOAD_UX => {
             events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::ReloadUx));
         }
@@ -385,6 +396,28 @@ fn handle_menu_command(state: &WindowState, id: usize) {
             events::try_send(&state.event_tx, AppEvent::TrayAction(TrayAction::Exit));
         }
         _ => {}
+    }
+}
+
+fn open_config_file() {
+    use lol_lcu_core::app::config::AppConfig;
+
+    let path = AppConfig::config_path();
+    if !path.exists() {
+        AppConfig::load().save();
+    }
+    let operation = winapi::to_wide("open");
+    let file = winapi::to_wide(&path.to_string_lossy());
+    // SAFETY: 标题与路径缓冲区在调用期间有效；ShellExecuteW 不会持有字符串指针。
+    unsafe {
+        let _ = ShellExecuteW(
+            HWND::default(),
+            PCWSTR(operation.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
