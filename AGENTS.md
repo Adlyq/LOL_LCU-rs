@@ -5,7 +5,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 ## 产品优先级
 
 - 优先保证海克斯大乱斗与极地大乱斗的体验；排位、匹配相关功能降低权重，仅在顺手时修正或补全。
-- 海克斯候选自动识别方案待定，仅记录；当前使用 F10/F11/F12 手动面板（银/金/彩互斥切换），不引入 OCR 依赖。
+- 海克斯候选自动识别方案待定，仅记录；当前使用 F6/F7/F8 手动面板（银/金/彩互斥切换），不引入 OCR 依赖。
 
 ## 构建与验证
 
@@ -39,7 +39,7 @@ Windows 专用 Rust 桌面程序：通过本地 LOL 客户端（LCU）的 HTTP +
 ## UI 细节
 
 - HUD2 的容器与槽位几何是 1920x1080 模板常量按 LCU 窗口尺寸缩放（`src/win/hud2.rs` 顶部的 `SLOT_*` / `BENCH_*`）。调位置改常量，不要在绘制或命中测试里额外叠偏移。
-- HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F10/F11/F12 分别切换银/金/彩海克斯面板（互斥，再按隐藏）。
+- HUD1 按阶段切换：`Lobby`/`Matchmaking` 显示上一局，`ChampSelect` 显示组黑/评分/选中英雄，`GameStart` 显示对局加载，`InProgress` 默认隐藏；F1 切换 HUD1，F6/F7/F8 分别切换银/金/彩海克斯面板（互斥，再按隐藏）。
 - HUD 字体大小与配色通过托盘右键菜单修改，写入 `%APPDATA%\lol-lcu\config.toml` 的 `hud_style`；UI 线程在 `ViewModel.hud_style` 变化时重建字体并重绘。
 - HUD2 用 `WM_NCHITTEST` 只让槽位区域可点，其余区域透明穿透；点击生成 `AppEvent::BenchClick`，由 `MainLoop` 启停 sniper 任务。
 - HUD1 文字用 GDI + `Microsoft YaHei` 手动排版，没有布局引擎，行高/坐标都是算出来的。

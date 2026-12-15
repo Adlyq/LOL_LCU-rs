@@ -14,7 +14,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F10, VK_F11, VK_F12};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_F6, VK_F7, VK_F8};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, PostThreadMessageW,
@@ -480,13 +480,13 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let keyboard = *(lparam.0 as *const KBDLLHOOKSTRUCT);
             let hotkey = match keyboard.vkCode {
                 code if code == VK_F1.0 as u32 => Some(AppEvent::HotKeyF1),
-                code if code == VK_F10.0 as u32 => {
+                code if code == VK_F6.0 as u32 => {
                     Some(AppEvent::HotKeyAugment(AugmentRarity::Silver))
                 }
-                code if code == VK_F11.0 as u32 => {
+                code if code == VK_F7.0 as u32 => {
                     Some(AppEvent::HotKeyAugment(AugmentRarity::Gold))
                 }
-                code if code == VK_F12.0 as u32 => {
+                code if code == VK_F8.0 as u32 => {
                     Some(AppEvent::HotKeyAugment(AugmentRarity::Prismatic))
                 }
                 _ => None,

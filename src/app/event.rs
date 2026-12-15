@@ -34,7 +34,7 @@ pub enum AppEvent {
     /// 全局快捷键 F1。
     HotKeyF1,
 
-    /// 全局快捷键 F10/F11/F12：银/金/彩强化面板。
+    /// 全局快捷键 F6/F7/F8：银/金/彩强化面板。
     HotKeyAugment(AugmentRarity),
 
     /// 定时器到期。
