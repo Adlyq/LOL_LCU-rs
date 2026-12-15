@@ -362,6 +362,7 @@ pub struct MatchParticipant {
     pub magic_damage_dealt_to_champions: Option<f64>,
     pub true_damage_dealt_to_champions: Option<f64>,
     pub physical_damage_taken: Option<f64>,
+    #[serde(alias = "magicalDamageTaken")]
     pub magic_damage_taken: Option<f64>,
     pub true_damage_taken: Option<f64>,
     pub item0: Option<i64>,
@@ -458,6 +459,7 @@ pub struct ParticipantStats {
     pub true_damage_dealt_to_champions: f64,
     pub total_damage_taken: f64,
     pub physical_damage_taken: f64,
+    #[serde(alias = "magicalDamageTaken")]
     pub magic_damage_taken: f64,
     pub true_damage_taken: f64,
     pub gold_earned: f64,
