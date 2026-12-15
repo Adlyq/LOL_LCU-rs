@@ -16,7 +16,7 @@ use crate::app::viewmodel::HudStyle;
 use crate::providers::champion_data::{ChampionDataMode, ChampionDataSource};
 
 /// 当前配置结构版本；字段变更时递增并在 `load` 中迁移。
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 /// 可持久化的用户配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +126,9 @@ impl AppConfig {
         };
 
         let needs_migration = config.version < CONFIG_VERSION;
+        if needs_migration && config.hud_style.bench_font_size == 14 {
+            config.hud_style.bench_font_size = 18;
+        }
         config.normalize();
         if needs_migration || migrated_from_json {
             config.version = CONFIG_VERSION;

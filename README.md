@@ -51,7 +51,7 @@ augment_per_column = 10
 title_font_size = 22
 score_font_size = 20
 line_height = 24
-bench_font_size = 14
+bench_font_size = 18
 
 [hud_style.palette]
 title = [0, 255, 0]

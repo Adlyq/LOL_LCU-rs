@@ -728,7 +728,7 @@ unsafe fn paint_last_match(
                     text_color,
                     pen,
                 );
-                paint_bar(
+                paint_damage_bar(
                     pixels,
                     window_width,
                     window_height,
@@ -737,7 +737,12 @@ unsafe fn paint_last_match(
                     DAMAGE_BAR_W,
                     DAMAGE_BAR_H,
                     taken_share,
-                    style.palette.taken_bar,
+                    [
+                        row.damage_taken_physical,
+                        row.damage_taken_magic,
+                        row.damage_taken_true,
+                    ],
+                    [PHYSICAL_COLOR, MAGIC_COLOR, TRUE_COLOR],
                 );
 
                 let mut icon_x = x + ITEMS_X;
@@ -837,46 +842,6 @@ fn paint_damage_bar(
             overall - offset,
             bar_height,
             colors[2],
-        );
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "进度条需要表面、尺寸、坐标与颜色"
-)]
-fn paint_bar(
-    pixels: &mut [u32],
-    window_width: i32,
-    window_height: i32,
-    x: i32,
-    y: i32,
-    bar_width: i32,
-    bar_height: i32,
-    share: f64,
-    color: [u8; 3],
-) {
-    fill_rect(
-        pixels,
-        window_width,
-        window_height,
-        x,
-        y,
-        bar_width,
-        bar_height,
-        [45, 45, 45],
-    );
-    let filled = (f64::from(bar_width) * share.clamp(0.0, 1.0)).round() as i32;
-    if filled > 0 {
-        fill_rect(
-            pixels,
-            window_width,
-            window_height,
-            x,
-            y,
-            filled,
-            bar_height,
-            color,
         );
     }
 }

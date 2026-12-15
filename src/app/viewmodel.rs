@@ -36,6 +36,9 @@ pub struct LastMatchRow {
     pub damage_magic: f64,
     pub damage_true: f64,
     pub damage_taken: f64,
+    pub damage_taken_physical: f64,
+    pub damage_taken_magic: f64,
+    pub damage_taken_true: f64,
     pub akari_score: f64,
     pub items: Vec<GameIcon>,
 }
@@ -154,7 +157,7 @@ impl Default for HudStyle {
             title_font_size: 22,
             score_font_size: 20,
             line_height: 24,
-            bench_font_size: 14,
+            bench_font_size: 18,
             palette: HudPalette::classic(),
         }
     }

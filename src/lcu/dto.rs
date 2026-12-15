@@ -361,6 +361,9 @@ pub struct MatchParticipant {
     pub physical_damage_dealt_to_champions: Option<f64>,
     pub magic_damage_dealt_to_champions: Option<f64>,
     pub true_damage_dealt_to_champions: Option<f64>,
+    pub physical_damage_taken: Option<f64>,
+    pub magic_damage_taken: Option<f64>,
+    pub true_damage_taken: Option<f64>,
     pub item0: Option<i64>,
     pub item1: Option<i64>,
     pub item2: Option<i64>,
@@ -390,6 +393,20 @@ impl MatchParticipant {
                 self.stats.true_damage_dealt_to_champions,
             ),
         )
+    }
+
+    /// 承受的物理/法术/真实伤害；缺失时回退到总承伤。
+    pub fn damage_taken_by_type(&self) -> (f64, f64, f64) {
+        let pick =
+            |top: Option<f64>, fallback: f64| top.filter(|value| *value > 0.0).unwrap_or(fallback);
+        let physical = pick(self.physical_damage_taken, self.stats.physical_damage_taken);
+        let magic = pick(self.magic_damage_taken, self.stats.magic_damage_taken);
+        let true_damage = pick(self.true_damage_taken, self.stats.true_damage_taken);
+        if physical + magic + true_damage <= 0.0 && self.stats.total_damage_taken > 0.0 {
+            (self.stats.total_damage_taken, 0.0, 0.0)
+        } else {
+            (physical, magic, true_damage)
+        }
     }
 
     /// 出装 ID；优先读取参与者顶层（SGP），否则回退到 `stats`（LCU）。
@@ -440,6 +457,9 @@ pub struct ParticipantStats {
     pub magic_damage_dealt_to_champions: f64,
     pub true_damage_dealt_to_champions: f64,
     pub total_damage_taken: f64,
+    pub physical_damage_taken: f64,
+    pub magic_damage_taken: f64,
+    pub true_damage_taken: f64,
     pub gold_earned: f64,
     pub total_minions_killed: f64,
     pub neutral_minions_killed: f64,

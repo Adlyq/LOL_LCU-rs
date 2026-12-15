@@ -139,6 +139,9 @@ fn build(game: &MatchData, puuid: &str, data: &StaticData) -> (LastMatchData, Ve
                         damage_magic: magic,
                         damage_true: true_damage,
                         damage_taken: participant.stats.total_damage_taken,
+                        damage_taken_physical: participant.damage_taken_by_type().0,
+                        damage_taken_magic: participant.damage_taken_by_type().1,
+                        damage_taken_true: participant.damage_taken_by_type().2,
                         akari_score,
                         items: Vec::new(),
                     }

@@ -182,9 +182,9 @@ pub unsafe fn show_tray_menu(tray_hwnd: HWND) {
             "板凳字号",
             style.bench_font_size,
             &[
-                (12, ID_FONT_BENCH_SMALL, "小"),
-                (14, ID_FONT_BENCH_NORMAL, "标准"),
-                (18, ID_FONT_BENCH_LARGE, "大"),
+                (14, ID_FONT_BENCH_SMALL, "小"),
+                (18, ID_FONT_BENCH_NORMAL, "标准"),
+                (22, ID_FONT_BENCH_LARGE, "大"),
             ],
         );
         append_submenu(menu, "字体大小", font_menu);
@@ -375,9 +375,9 @@ fn handle_menu_command(state: &WindowState, id: usize) {
         ID_FONT_LINE_TIGHT => send_font(state, HudFontRole::Line, 20),
         ID_FONT_LINE_NORMAL => send_font(state, HudFontRole::Line, 24),
         ID_FONT_LINE_LOOSE => send_font(state, HudFontRole::Line, 28),
-        ID_FONT_BENCH_SMALL => send_font(state, HudFontRole::Bench, 12),
-        ID_FONT_BENCH_NORMAL => send_font(state, HudFontRole::Bench, 14),
-        ID_FONT_BENCH_LARGE => send_font(state, HudFontRole::Bench, 18),
+        ID_FONT_BENCH_SMALL => send_font(state, HudFontRole::Bench, 14),
+        ID_FONT_BENCH_NORMAL => send_font(state, HudFontRole::Bench, 18),
+        ID_FONT_BENCH_LARGE => send_font(state, HudFontRole::Bench, 22),
         ID_PALETTE_CLASSIC => send_palette(state, HudPalettePreset::Classic),
         ID_PALETTE_HIGH_CONTRAST => send_palette(state, HudPalettePreset::HighContrast),
         ID_PALETTE_SOFT => send_palette(state, HudPalettePreset::Soft),
