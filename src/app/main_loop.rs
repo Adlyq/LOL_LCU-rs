@@ -74,6 +74,9 @@ pub struct MainLoop {
     last_match_generation: u64,
     scout_generation: u64,
     scout_error: Option<String>,
+    scout_running: bool,
+    scout_retry_attempts: u32,
+    scout_retry_generation: u64,
     #[cfg(debug_assertions)]
     last_match_data: Option<last_match::LastMatchData>,
     #[cfg(debug_assertions)]
@@ -156,6 +159,9 @@ impl MainLoop {
             last_match_generation: 0,
             scout_generation: 0,
             scout_error: None,
+            scout_running: false,
+            scout_retry_attempts: 0,
+            scout_retry_generation: 0,
             #[cfg(debug_assertions)]
             last_match_data: None,
             #[cfg(debug_assertions)]
@@ -198,6 +204,7 @@ impl MainLoop {
                 AppEvent::LcuConnected(api) => {
                     info!("事件处理: LcuConnected");
                     self.api = Some(api.clone());
+                    self.state.lock().reset_premade_status();
                     let mut view_model = self.view_model_tx.borrow().clone();
                     view_model.is_connected = true;
                     view_model.hud1_visible = true;
@@ -243,6 +250,7 @@ impl MainLoop {
                 AppEvent::LcuDisconnected => {
                     warn!("事件处理: LcuDisconnected, 执行清理");
                     self.api = None;
+                    self.state.lock().reset_premade_status();
                     self.last_match_loaded = false;
                     self.last_match_generation = self.last_match_generation.wrapping_add(1);
                     self.augment_generation = self.augment_generation.wrapping_add(1);
@@ -376,6 +384,9 @@ impl MainLoop {
                     view_model.last_match_panel = Some(panel);
                     self.send_vm(view_model);
                 }
+                AppEvent::ScoutFinished { generation } => {
+                    self.handle_scout_finished(generation).await;
+                }
                 AppEvent::ScoutNotice {
                     generation,
                     message,
@@ -486,6 +497,43 @@ impl MainLoop {
         }
     }
 
+    fn ingame_scores_incomplete(&self) -> bool {
+        let mut count = 0usize;
+        for row in self.my_scores.values().chain(self.their_scores.values()) {
+            count += 1;
+            if row.score.is_none() {
+                return true;
+            }
+        }
+        count == 0
+    }
+
+    fn schedule_scout_retry(&mut self) {
+        const MAX_SCOUT_RETRIES: u32 = 2;
+        if self.scout_retry_attempts >= MAX_SCOUT_RETRIES {
+            return;
+        }
+        self.scout_retry_attempts += 1;
+        self.scout_retry_generation = self.scout_retry_generation.wrapping_add(1);
+        let generation = self.scout_retry_generation;
+        self.spawn_timer(TimerId::RetryScout, Duration::from_millis(1200), generation);
+    }
+
+    async fn handle_scout_finished(&mut self, generation: u64) {
+        if generation != self.scout_generation {
+            return;
+        }
+        self.scout_running = false;
+        let phase = self.view_model_tx.borrow().current_phase.clone();
+        if matches!(
+            phase.as_str(),
+            gameflow::GAME_START | gameflow::IN_PROGRESS | gameflow::RECONNECT
+        ) && self.ingame_scores_incomplete()
+        {
+            self.schedule_scout_retry();
+        }
+    }
+
     fn reset_scout_results(&mut self) {
         self.premade_rows.clear();
         self.my_scores.clear();
@@ -498,6 +546,7 @@ impl MainLoop {
             token.cancel();
         }
         self.scout_generation = self.scout_generation.wrapping_add(1);
+        self.scout_running = false;
     }
 
     fn next_last_match_generation(&mut self) -> u64 {
@@ -534,6 +583,8 @@ impl MainLoop {
             self.view_model_tx.borrow().current_phase,
             phase
         );
+        self.scout_retry_attempts = 0;
+        self.scout_retry_generation = self.scout_retry_generation.wrapping_add(1);
         let mut view_model = self.view_model_tx.borrow().clone();
         view_model.current_phase = phase.clone();
         view_model.score_notice = None;
@@ -618,6 +669,8 @@ impl MainLoop {
 
         if phase == gameflow::CHAMP_SELECT {
             self.last_match_loaded = false;
+            self.stop_scout();
+            self.state.lock().reset_premade_status();
             self.reset_scout_results();
             view_model.hud1_lines.clear();
             view_model.score_sections.clear();
@@ -632,7 +685,7 @@ impl MainLoop {
                 let first = !state.premade_ingame_done;
                 state.premade_ingame_done = true;
                 let missing_scores = self.my_scores.is_empty() || self.their_scores.is_empty();
-                first || (phase == gameflow::IN_PROGRESS && missing_scores)
+                first || (phase == gameflow::IN_PROGRESS && missing_scores && !self.scout_running)
             };
             should_start_ingame_scout = should_analyze;
             view_model.hud1_visible = phase == gameflow::GAME_START;
@@ -721,6 +774,10 @@ impl MainLoop {
     }
 
     async fn handle_session_updated(&mut self, session: ChampSelectSession) {
+        let phase = self.view_model_tx.borrow().current_phase.clone();
+        if phase != gameflow::CHAMP_SELECT && phase != gameflow::NONE && !phase.is_empty() {
+            return;
+        }
         self.set_current_champion(session.local_player().and_then(|player| player.champion_id));
         let bench = session.bench_ids();
         let bench_changed = {
@@ -1071,7 +1128,9 @@ impl MainLoop {
         let generation = self.scout_generation;
         let token = CancellationToken::new();
         self.scout_token = Some(token.clone());
+        self.scout_running = true;
         let event_tx = self.event_tx.clone();
+        let finish_tx = self.event_tx.clone();
         let champion_data = self.champion_data.clone();
         let repository = self.match_repository.clone();
         let static_data = self.static_data.clone();
@@ -1082,6 +1141,7 @@ impl MainLoop {
             scout
                 .execute_full_scout(snapshot, options, game_mode, token, generation)
                 .await;
+            let _ = finish_tx.send(AppEvent::ScoutFinished { generation }).await;
         });
     }
 
@@ -1160,8 +1220,11 @@ impl MainLoop {
             warn!("未能获取对局阵容，跳过战绩分析");
             if self.my_scores.is_empty() && self.their_scores.is_empty() {
                 self.scout_error = Some("未获取到对局阵容，战绩加载失败".to_owned());
-                self.rebuild_hud();
+            } else if self.my_scores.is_empty() || self.their_scores.is_empty() {
+                self.scout_error = Some("未获取到完整对局阵容，部分战绩未加载".to_owned());
             }
+            self.schedule_scout_retry();
+            self.rebuild_hud();
             return;
         };
         if let Some(champion_id) = local_champion_id {
@@ -1176,7 +1239,9 @@ impl MainLoop {
         let generation = self.scout_generation;
         let token = CancellationToken::new();
         self.scout_token = Some(token.clone());
+        self.scout_running = true;
         let event_tx = self.event_tx.clone();
+        let finish_tx = self.event_tx.clone();
         let champion_data = self.champion_data.clone();
         let repository = self.match_repository.clone();
         let static_data = self.static_data.clone();
@@ -1187,6 +1252,7 @@ impl MainLoop {
             scout
                 .execute_full_scout(snapshot, options, game_mode, token, generation)
                 .await;
+            let _ = finish_tx.send(AppEvent::ScoutFinished { generation }).await;
         });
     }
 
@@ -1293,9 +1359,11 @@ impl MainLoop {
             let generation = self.scout_generation;
             let token = CancellationToken::new();
             self.scout_token = Some(token.clone());
+            self.scout_running = true;
 
             let scout_api = api;
             let scout_event_sender = self.event_tx.clone();
+            let finish_tx = self.event_tx.clone();
             let champion_data = self.champion_data.clone();
             let match_repository = self.match_repository.clone();
             let static_data = self.static_data.clone();
@@ -1330,6 +1398,7 @@ impl MainLoop {
                         .execute_full_scout(snapshot, options, game_mode, token, generation)
                         .await;
                 }
+                let _ = finish_tx.send(AppEvent::ScoutFinished { generation }).await;
             });
         }
     }
@@ -1487,6 +1556,23 @@ impl MainLoop {
                 if let Some(api) = &self.api {
                     info!("尝试自动重连");
                     let _ = api.reconnect().await;
+                }
+            }
+            TimerId::RetryScout => {
+                if generation != self.scout_retry_generation {
+                    return;
+                }
+                let phase = self.view_model_tx.borrow().current_phase.clone();
+                if !matches!(
+                    phase.as_str(),
+                    gameflow::GAME_START | gameflow::IN_PROGRESS | gameflow::RECONNECT
+                ) || self.scout_running
+                {
+                    return;
+                }
+                if self.ingame_scores_incomplete() {
+                    info!("对局战绩不完整，重试加载");
+                    self.start_ingame_scout().await;
                 }
             }
         }

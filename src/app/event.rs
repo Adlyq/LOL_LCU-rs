@@ -85,6 +85,9 @@ pub enum AppEvent {
         message: Option<String>,
     },
 
+    /// 一次 Scout 任务结束（无论成功、取消或提前退出）。
+    ScoutFinished { generation: u64 },
+
     /// 静态名称表加载完成。
     StaticData(Arc<StaticData>),
 
@@ -123,6 +126,8 @@ pub enum TimerId {
     PlayAgain,
     /// `Reconnect` 阶段自动重连。
     Reconnect,
+    /// 对局战绩不完整时重试。
+    RetryScout,
 }
 
 /// 一条战绩分析结果归属于哪一方。
