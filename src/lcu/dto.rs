@@ -488,3 +488,94 @@ impl ParticipantStats {
         .collect()
     }
 }
+
+/// 奖励选择策略配置。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RewardSelectionStrategy {
+    pub max_selections_allowed: Option<usize>,
+    pub min_selections_allowed: Option<usize>,
+}
+
+/// 奖励项名称。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RewardLocalizations {
+    pub title: Option<String>,
+}
+
+/// 奖励项。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RewardItem {
+    pub id: String,
+    pub localizations: RewardLocalizations,
+}
+
+/// 奖励组。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RewardGroup {
+    pub id: String,
+    pub rewards: Vec<RewardItem>,
+    pub selection_strategy_config: Option<RewardSelectionStrategy>,
+}
+
+/// 奖励授权信息。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RewardGrantInfo {
+    pub id: String,
+    pub status: String,
+}
+
+/// 待选奖励授权。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RewardGrant {
+    pub info: RewardGrantInfo,
+    pub reward_group: RewardGroup,
+}
+
+/// 任务奖励项。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MissionReward {
+    pub reward_group: String,
+    pub description: String,
+}
+
+/// 任务奖励策略。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MissionRewardStrategy {
+    pub select_max_group_count: Option<usize>,
+}
+
+/// 任务。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Mission {
+    pub id: String,
+    pub internal_name: String,
+    pub status: String,
+    pub description: String,
+    pub rewards: Vec<MissionReward>,
+    pub reward_strategy: Option<MissionRewardStrategy>,
+}
+
+/// 活动信息。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EventHubEventInfo {
+    pub event_name: String,
+    pub unclaimed_reward_count: Option<i64>,
+}
+
+/// 活动中心事件。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EventHubEvent {
+    pub event_id: String,
+    pub event_info: EventHubEventInfo,
+}

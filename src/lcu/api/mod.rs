@@ -19,12 +19,15 @@ use super::connection::LcuCredentials;
 
 pub mod champ_select;
 pub mod chat;
+pub mod event_hub;
 pub mod gameflow;
 pub mod honor;
 pub mod lobby;
 pub mod loot;
 pub mod match_history;
+pub mod missions;
 pub mod pre_end_of_game;
+pub mod rewards;
 pub mod summoner;
 
 /// LCU API 调用失败时的错误类型。
@@ -98,6 +101,20 @@ impl LcuClient {
         Self::check_status(resp, "POST", endpoint).await
     }
 
+    pub(crate) async fn raw_put(
+        &self,
+        endpoint: &str,
+        body: Option<Value>,
+    ) -> Result<Response, LcuApiError> {
+        let req = self.client.put(self.url(endpoint));
+        let req = match body {
+            Some(v) => req.json(&v),
+            None => req,
+        };
+        let resp = req.send().await?;
+        Self::check_status(resp, "PUT", endpoint).await
+    }
+
     pub(crate) async fn raw_patch(
         &self,
         endpoint: &str,
@@ -169,6 +186,16 @@ impl LcuClient {
     ) -> Result<Value, LcuApiError> {
         debug!("POST {endpoint}");
         let resp = self.raw_post(endpoint, body).await?;
+        Self::json_or_null(resp).await
+    }
+
+    pub async fn put_json(
+        &self,
+        endpoint: &str,
+        body: Option<Value>,
+    ) -> Result<Value, LcuApiError> {
+        debug!("PUT {endpoint}");
+        let resp = self.raw_put(endpoint, body).await?;
         Self::json_or_null(resp).await
     }
 
