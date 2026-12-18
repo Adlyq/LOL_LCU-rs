@@ -9,11 +9,12 @@
 mod win;
 
 use std::backtrace::Backtrace;
-use std::fs::{create_dir_all, OpenOptions};
+use std::fs::{create_dir_all, File, OpenOptions};
 use std::io::{stderr, Write};
+use std::os::windows::io::AsRawHandle;
 use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{process, thread};
@@ -23,8 +24,15 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::System::Diagnostics::Debug::{
+    MiniDumpNormal, MiniDumpWithDataSegs, MiniDumpWithIndirectlyReferencedMemory,
+    MiniDumpWriteDump, SetUnhandledExceptionFilter, EXCEPTION_POINTERS,
+    MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE,
+};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -79,6 +87,127 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+fn crash_dir() -> PathBuf {
+    crash_log_path()
+        .parent()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+fn append_crash_log(entry: &str) {
+    let path = crash_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = create_dir_all(parent);
+    }
+    match OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(mut file) => {
+            let _ = file.write_all(entry.as_bytes());
+            let _ = file.flush();
+        }
+        Err(error) => {
+            let _ = writeln!(stderr(), "写入崩溃日志失败 ({}): {error}", path.display());
+        }
+    }
+}
+
+fn format_compact_utc(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let remainder = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        remainder / 3600,
+        (remainder % 3600) / 60,
+        remainder % 60
+    )
+}
+
+const EXCEPTION_EXECUTE_HANDLER: i32 = 1;
+const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+
+static CRASH_HANDLER_ENTERED: AtomicBool = AtomicBool::new(false);
+
+/// 未处理 SEH 异常时写 minidump，并记录异常码/地址到 `crash.log`。
+unsafe extern "system" fn unhandled_exception_filter(info: *const EXCEPTION_POINTERS) -> i32 {
+    if info.is_null() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if CRASH_HANDLER_ENTERED.swap(true, Ordering::SeqCst) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    let (exception_code, exception_address) = {
+        // SAFETY: info 由系统传入且非空；ExceptionRecord 可能为空。
+        let record = unsafe { (*info).ExceptionRecord };
+        if record.is_null() {
+            (0u32, 0usize)
+        } else {
+            // SAFETY: record 非空且指向有效的 EXCEPTION_RECORD。
+            let record = unsafe { &*record };
+            (
+                record.ExceptionCode.0 as u32,
+                record.ExceptionAddress as usize,
+            )
+        }
+    };
+    // SAFETY: 只查询当前进程/线程标识。
+    let (process_id, thread_id) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
+    let (timestamp, seconds) = SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
+        |error| (format!("时间不可用 ({error})"), 0),
+        |duration| {
+            let seconds = duration.as_secs();
+            (format_unix_utc(seconds), seconds)
+        },
+    );
+    let dump_path = crash_dir().join(format!(
+        "crash-{}-{process_id}.dmp",
+        format_compact_utc(seconds)
+    ));
+    if let Some(parent) = dump_path.parent() {
+        let _ = create_dir_all(parent);
+    }
+
+    let dump_status = match File::create(&dump_path) {
+        Ok(file) => {
+            let exception_info = MINIDUMP_EXCEPTION_INFORMATION {
+                ThreadId: thread_id,
+                ExceptionPointers: info as *mut EXCEPTION_POINTERS,
+                ClientPointers: BOOL(0),
+            };
+            let dump_type = MINIDUMP_TYPE(
+                MiniDumpNormal.0
+                    | MiniDumpWithDataSegs.0
+                    | MiniDumpWithIndirectlyReferencedMemory.0,
+            );
+            // SAFETY: 当前进程句柄、有效的文件句柄与 exception_info 在调用期间有效。
+            let result = unsafe {
+                MiniDumpWriteDump(
+                    GetCurrentProcess(),
+                    process_id,
+                    HANDLE(file.as_raw_handle()),
+                    dump_type,
+                    Some(&exception_info as *const _),
+                    None,
+                    None,
+                )
+            };
+            match result {
+                Ok(()) => "已写入".to_owned(),
+                Err(error) => format!("写入失败: {error}"),
+            }
+        }
+        Err(error) => format!("创建失败: {error}"),
+    };
+
+    let entry = format!(
+        "==== {timestamp} | v{} | 原生异常 ====\n异常码: 0x{exception_code:08X}\n异常地址: 0x{exception_address:016X}\n线程: {thread_id} | 进程: {process_id}\n转储: {} ({dump_status})\n\n",
+        env!("CARGO_PKG_VERSION"),
+        dump_path.display()
+    );
+    let _ = writeln!(stderr(), "{entry}");
+    append_crash_log(&entry);
+    EXCEPTION_EXECUTE_HANDLER
+}
+
 /// 安装全局 panic 钩子：输出到 stderr，并追加写入配置目录的 `crash.log`。
 fn install_panic_hook() {
     panic::set_hook(Box::new(|info: &PanicHookInfo<'_>| {
@@ -112,21 +241,17 @@ fn install_panic_hook() {
         );
 
         let _ = writeln!(stderr(), "{entry}");
-
-        let path = crash_log_path();
-        if let Some(parent) = path.parent() {
-            let _ = create_dir_all(parent);
-        }
-        match OpenOptions::new().create(true).append(true).open(&path) {
-            Ok(mut file) => {
-                let _ = file.write_all(entry.as_bytes());
-                let _ = file.flush();
-            }
-            Err(error) => {
-                let _ = writeln!(stderr(), "写入崩溃日志失败 ({}): {error}", path.display());
-            }
-        }
+        append_crash_log(&entry);
     }));
+}
+
+/// 安装全局异常捕获：panic 钩子 + Windows 未处理异常过滤器（写 minidump）。
+fn install_crash_handlers() {
+    install_panic_hook();
+    // SAFETY: 注册进程级未处理异常过滤器；回调只在崩溃线程执行。
+    unsafe {
+        let _ = SetUnhandledExceptionFilter(Some(unhandled_exception_filter));
+    }
 }
 
 // ── 单实例守卫 ───────────────────────────────────────────────────
@@ -189,7 +314,7 @@ fn try_attach_parent_console() {
 
 #[tokio::main]
 async fn main() {
-    install_panic_hook();
+    install_crash_handlers();
     let _single_instance = ensure_single_instance();
 
     #[cfg(not(debug_assertions))]
