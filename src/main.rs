@@ -8,10 +8,15 @@
 
 mod win;
 
-use std::process;
+use std::backtrace::Backtrace;
+use std::fs::{create_dir_all, OpenOptions};
+use std::io::{stderr, Write};
+use std::panic::{self, PanicHookInfo};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{process, thread};
 
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
@@ -34,6 +39,95 @@ use lol_lcu_core::lcu::api::LcuClient;
 use lol_lcu_core::lcu::dto::LcuNotification;
 use lol_lcu_core::lcu::{connection, websocket};
 use lol_lcu_core::logging;
+
+// ── 全局崩溃捕获 ─────────────────────────────────────────────────
+
+/// 崩溃日志路径：配置目录下的 `crash.log`。
+fn crash_log_path() -> PathBuf {
+    let mut path = config::AppConfig::config_path();
+    path.set_file_name("crash.log");
+    path
+}
+
+fn format_unix_utc(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let remainder = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        remainder / 3600,
+        (remainder % 3600) / 60,
+        remainder % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = (z - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+/// 安装全局 panic 钩子：输出到 stderr，并追加写入配置目录的 `crash.log`。
+fn install_panic_hook() {
+    panic::set_hook(Box::new(|info: &PanicHookInfo<'_>| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "未知 panic 信息".to_owned());
+        let location = info.location().map_or_else(
+            || "未知位置".to_owned(),
+            |location| {
+                format!(
+                    "{}:{}:{}",
+                    location.file(),
+                    location.line(),
+                    location.column()
+                )
+            },
+        );
+        let thread = thread::current();
+        let thread_name = thread.name().unwrap_or("<未命名线程>").to_owned();
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
+            |error| format!("时间不可用 ({error})"),
+            |duration| format_unix_utc(duration.as_secs()),
+        );
+        let backtrace = Backtrace::force_capture();
+        let entry = format!(
+            "==== {timestamp} | v{} | 线程: {thread_name} ====\npanic: {payload}\n位置: {location}\n{backtrace}\n\n",
+            env!("CARGO_PKG_VERSION")
+        );
+
+        let _ = writeln!(stderr(), "{entry}");
+
+        let path = crash_log_path();
+        if let Some(parent) = path.parent() {
+            let _ = create_dir_all(parent);
+        }
+        match OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(mut file) => {
+                let _ = file.write_all(entry.as_bytes());
+                let _ = file.flush();
+            }
+            Err(error) => {
+                let _ = writeln!(stderr(), "写入崩溃日志失败 ({}): {error}", path.display());
+            }
+        }
+    }));
+}
 
 // ── 单实例守卫 ───────────────────────────────────────────────────
 
@@ -95,6 +189,7 @@ fn try_attach_parent_console() {
 
 #[tokio::main]
 async fn main() {
+    install_panic_hook();
     let _single_instance = ensure_single_instance();
 
     #[cfg(not(debug_assertions))]
