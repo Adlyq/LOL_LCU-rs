@@ -102,6 +102,14 @@ async fn main() {
     crash::install_handlers();
     let _single_instance = ensure_single_instance();
     crash::start_watchdog();
+    crash::log_lifecycle(&format!(
+        "应用启动 (看门狗={})",
+        if crash::watchdog_ready() {
+            "已附着"
+        } else {
+            "未附着"
+        }
+    ));
 
     #[cfg(not(debug_assertions))]
     try_attach_parent_console();
@@ -112,7 +120,9 @@ async fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    logging::init_logging(None);
+    let mut log_dir = config::AppConfig::config_path();
+    log_dir.pop();
+    logging::init_logging(Some(log_dir));
     info!("LOL LCU 助手启动 (HUD + Tray 模式)");
 
     let config = config::new_shared_config();
@@ -151,25 +161,58 @@ async fn main() {
     let mut main_loop_done = false;
     let mut connection_done = false;
     tokio::select! {
-        _ = shutdown.cancelled() => {}
+        _ = shutdown.cancelled() => {
+            crash::log_lifecycle("停止信号触发 (shutdown cancelled)");
+        }
         _ = &mut main_loop_task => {
             main_loop_done = true;
+            crash::log_lifecycle(&format!(
+                "main_loop_task 结束 (shutdown_cancelled={})",
+                shutdown.is_cancelled()
+            ));
             shutdown.cancel();
         }
         _ = &mut connection_task => {
             connection_done = true;
+            crash::log_lifecycle("connection_task 结束");
             shutdown.cancel();
         }
     }
     shutdown.cancel();
 
+    let mut task_failed = false;
     if !main_loop_done {
-        let _ = main_loop_task.await;
+        match main_loop_task.await {
+            Ok(()) => crash::log_lifecycle("main_loop_task 正常返回"),
+            Err(error) => {
+                task_failed = true;
+                crash::log_lifecycle(&format!(
+                    "main_loop_task 异常结束 (panic={}, cancelled={}): {error}",
+                    error.is_panic(),
+                    error.is_cancelled()
+                ));
+            }
+        }
     }
     if !connection_done {
-        let _ = connection_task.await;
+        match connection_task.await {
+            Ok(()) => crash::log_lifecycle("connection_task 正常返回"),
+            Err(error) => {
+                task_failed = true;
+                crash::log_lifecycle(&format!(
+                    "connection_task 异常结束 (panic={}, cancelled={}): {error}",
+                    error.is_panic(),
+                    error.is_cancelled()
+                ));
+            }
+        }
     }
     overlay.shutdown();
+    if task_failed {
+        crash::log_lifecycle("主进程因后台任务异常结束 (退出码 101)");
+        process::exit(101);
+    }
+    crash::log_lifecycle("主进程正常退出 (退出码 0)");
 }
 
 async fn connection_monitor_loop(event_tx: mpsc::Sender<AppEvent>, shutdown: CancellationToken) {

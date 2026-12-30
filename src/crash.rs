@@ -20,7 +20,9 @@ use std::{env, process, thread};
 
 use lol_lcu_core::app::config::AppConfig;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, NTSTATUS, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, HANDLE, NTSTATUS, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Storage::FileSystem::WriteFile;
 use windows::Win32::System::Diagnostics::Debug::{
     ContinueDebugEvent, DebugActiveProcess, DebugSetProcessKillOnExit, GetThreadContext,
@@ -119,6 +121,7 @@ fn init_crash_log() {
         Ok(file) => {
             let raw = file.into_raw_handle() as isize;
             CRASH_LOG_HANDLE.store(raw, Ordering::Relaxed);
+            log_lifecycle("crash.log 已打开");
         }
         Err(error) => {
             let _ = writeln!(stderr(), "打开崩溃日志失败 ({}): {error}", path.display());
@@ -322,15 +325,7 @@ unsafe extern "system" fn unhandled_exception_filter(info: *const EXCEPTION_POIN
     };
     // SAFETY: 只查询当前进程与线程标识。
     let (process_id, thread_id) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
-    let watchdog_handle = WATCHDOG_PROCESS.load(Ordering::Acquire);
-    let watchdog_alive = if watchdog_handle == 0 {
-        false
-    } else {
-        // SAFETY: 句柄由 start_watchdog 保存且保持有效；只查询是否已退出。
-        let wait = unsafe { WaitForSingleObject(HANDLE(watchdog_handle as *mut c_void), 0) };
-        wait == WAIT_TIMEOUT
-    };
-    let watchdog_active = WATCHDOG_ACTIVE.load(Ordering::Acquire) && watchdog_alive;
+    let watchdog_active = watchdog_ready();
     log_native_exception(
         exception_code,
         exception_address,
@@ -399,6 +394,35 @@ fn write_in_process_dump(
         }
         Err(error) => (None, format!("创建失败: {error}")),
     }
+}
+
+fn watchdog_alive() -> bool {
+    let handle = WATCHDOG_PROCESS.load(Ordering::Acquire);
+    if handle == 0 {
+        return false;
+    }
+    // SAFETY: 句柄由 start_watchdog 保存且保持有效；只查询是否已退出。
+    let wait = unsafe { WaitForSingleObject(HANDLE(handle as *mut c_void), 0) };
+    wait == WAIT_TIMEOUT
+}
+
+/// 崩溃看门狗是否已附着并存活。
+pub fn watchdog_ready() -> bool {
+    WATCHDOG_ACTIVE.load(Ordering::Acquire) && watchdog_alive()
+}
+
+/// 写入生命周期事件，便于定位正常退出或未捕获的中断路径。
+pub fn log_lifecycle(message: &str) {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
+        |error| format!("时间不可用 ({error})"),
+        |duration| format_unix_utc(duration.as_secs()),
+    );
+    let entry = format!(
+        "==== {timestamp} | v{} | pid={} | 生命周期 ====\n{message}\n\n",
+        env!("CARGO_PKG_VERSION"),
+        process::id()
+    );
+    write_crash_bytes(entry.as_bytes());
 }
 
 fn log_watchdog_failure(reason: &str) {
@@ -577,9 +601,7 @@ fn run_watchdog(parent_pid: u32) {
         } else if event_code == EXIT_PROCESS_DEBUG_EVENT.0 {
             // SAFETY: 事件码为 EXIT_PROCESS_DEBUG_EVENT，联合字段有效。
             let info = unsafe { debug_event.u.ExitProcess };
-            if info.dwExitCode != 0 {
-                log_watchdog_exit(info.dwExitCode, parent_pid, crash_reported);
-            }
+            log_watchdog_exit(info.dwExitCode, parent_pid, crash_reported);
             process_exited = true;
         }
 
@@ -758,6 +780,8 @@ fn log_watchdog_exit(exit_code: u32, process_id: u32, crash_reported: bool) {
     );
     let kind = if crash_reported {
         "看门狗退出记录（已有崩溃记录）"
+    } else if exit_code == 0 {
+        "看门狗退出记录（进程正常退出）"
     } else {
         "看门狗退出记录（未见异常事件）"
     };

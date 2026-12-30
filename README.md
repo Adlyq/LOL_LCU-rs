@@ -18,7 +18,7 @@
 - **HUD 可配置**：右键菜单可调整标题/评分/行高/板凳字号与配色（经典/高对比/柔和），以及各功能开关；设置写入 `%APPDATA%\lol-lcu\config.toml`，托盘菜单可直接打开配置文件。
 - **后台维护**：每 1.5 秒校正 LCU 窗口缩放；每 5 分钟检查 `LeagueClientUx` 内存，超阈值且处于安全阶段时热重载（30 分钟冷却）。
 - **启动即同步**：启动后主动拉取当前游戏阶段，无需等待状态变化。
-- **崩溃捕获**：全局 panic 钩子写入 `%APPDATA%\lol-lcu\crash.log`；独立看门狗进程以调试器方式附着，在原生异常、快速失败或栈溢出时写 `crash-<时间>-<pid>.dmp` minidump，并按进程退出码记录异常结束；看门狗不可用时退回进程内转储。
+- **崩溃捕获**：全局 panic 钩子写入 `%APPDATA%\lol-lcu\crash.log`；独立看门狗进程以调试器方式附着，在原生异常、快速失败或栈溢出时写 `crash-<时间>-<pid>.dmp` minidump，并记录启动/退出生命周期与退出码；看门狗不可用时退回进程内转储。
 - **增量加载**：上一局面板先出表格再按玩家补图标，评分表先显示名单占位、每人加载完即更新；未到达的数据用 `-` 占位。
 
 ## 构建与运行
@@ -35,7 +35,7 @@ Linux 上用 mingw 交叉目标检查或构建：
 cargo check --target x86_64-pc-windows-gnu
 ```
 
-- release 构建是 GUI 子系统，没有自己的控制台；从终端启动或使用 debug 构建查看日志。
+- release 构建是 GUI 子系统，没有自己的控制台；日志同时按天写入 `%APPDATA%\lol-lcu\app.log.<日期>`（默认 `info`，`RUST_LOG` 可调），也可从终端启动或使用 debug 构建查看控制台日志。
 - debug 构建去掉了 DWARF 与符号（`[profile.dev]`：`debug = 0`、`strip = "symbols"`），exe 约 15 MB，方便传到 Windows；需要完整调试符号时临时覆盖 profile 构建。
 - 程序单实例运行：已有实例时新进程退出——release 弹提示框，debug 只打印一行。
 - 用户配置：`%APPDATA%\lol-lcu\config.toml`（缺失字段取默认值；旧 `config.json` 自动迁移）。
@@ -99,7 +99,7 @@ LCU WebSocket / 托盘 / F1 / 定时器 / HUD2 点击
 - `src/app/`：`main_loop`（决策与阶段迁移）、`scout`（并发战绩/组队分析）、`sniper`（循环抢英雄）、`matches`（对局详情缓存）、`premade`（会话队伍提取与 HUD 排版）、`tasks`（内存监控、窗口修复、坐标同步）、`ports`（UI/窗口端口）、`config`、`state`、`event`、`viewmodel`。
 - `src/lcu/`：`connection`（从进程命令行提取端口与 token）、`websocket`（订阅并按 URI 解析通知）、`dto`（选人/游戏流程/就绪检查与战绩的边界类型）、`api/`（gameflow、champ-select、lobby、honor、loot、match_history、summoner、chat 的薄封装）。
 - `src/win/`：`overlay`（UI 线程与消息泵）、`hud1`、`hud2`、`tray`、`renderer`（字体/DIB 缓存）、`theme`（颜色与字号）、`base`、`winapi`（窗口查找、对齐、模拟点击等）。
-- `src/logging.rs`：`tracing` 控制台日志，级别由 `RUST_LOG` 控制（默认 `info`）。
+- `src/logging.rs`：`tracing` 控制台与每日文件日志，级别由 `RUST_LOG` 控制（默认 `info`）。
 
 ## 实现要点
 
